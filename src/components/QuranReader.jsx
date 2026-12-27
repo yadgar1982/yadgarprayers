@@ -12,6 +12,10 @@ import {
   Bookmark,
   BookmarkCheck,
   PanelTop,
+  Play,
+  Pause,
+  Square,
+  Headphones,
 } from "lucide-react";
 
 const API_BASE = (
@@ -25,8 +29,6 @@ const TRANSLATION_OPTIONS = [
   { id: "en", label: "English", key: "english_saheeh" },
   { id: "ps", label: "پښتو", key: "pashto_rwwad" },
 ];
-
-
 
 export default function QuranReader({ onBack }) {
   const [page, setPage] = useState(() => {
@@ -55,7 +57,7 @@ export default function QuranReader({ onBack }) {
   const [surahListOpen, setSurahListOpen] = useState(false);
   const [pickerMode, setPickerMode] = useState("surah");
   const [showDari, setShowDari] = useState(false);
-  const [translationLanguage, setTranslationLanguage] = useState("fa");
+  const [translationLanguage, setTranslationLanguage] = useState("");
   const [fontSize, setFontSize] = useState(26);
   const [pageData, setPageData] = useState(null);
   const [pageTurnDirection, setPageTurnDirection] = useState("");
@@ -76,6 +78,23 @@ export default function QuranReader({ onBack }) {
     }
   });
   const [controlsOpen, setControlsOpen] = useState(false);
+  const audioRef = useRef(null);
+  const pendingRecitationStartRef = useRef(null);
+  const [recitationPlaying, setRecitationPlaying] = useState(false);
+  const [recitationStarted, setRecitationStarted] = useState(false);
+  const [recitationLoading, setRecitationLoading] = useState(false);
+  const [recitationIndex, setRecitationIndex] = useState(0);
+  const [recitationError, setRecitationError] = useState("");
+  const [selectedReciter, setSelectedReciter] = useState("ar.alafasy");
+  const reciters = [
+    { id: "ar.alafasy", name: "Mishary Rashid Alafasy" },
+    { id: "ar.abdurrahmaansudais", name: "Abdurrahman Al-Sudais" },
+    { id: "ar.husary", name: "Mahmoud Khalil Al-Husary" },
+    { id: "ar.minshawi", name: "Mohamed Siddiq Al-Minshawi" },
+    { id: "ar.mahermuaiqly", name: "Maher Al-Muaiqly" },
+    { id: "ar.shaatree", name: "Abu Bakr Al-Shatri" },
+  ];
+
   const [bookmark, setBookmark] = useState(() => {
     try {
       return JSON.parse(
@@ -292,6 +311,7 @@ export default function QuranReader({ onBack }) {
   const toArabicNumber = (value) =>
     String(value).replace(/\d/g, (digit) => "٠١٢٣٤٥٦٧٨٩"[Number(digit)]);
 
+  // Select Sura
   const selectSura = (number) => {
     if (number < 1 || number > 114) return;
 
@@ -328,6 +348,7 @@ export default function QuranReader({ onBack }) {
       });
   };
 
+  // Select Juz
   const selectJuz = async (juzNumber) => {
     try {
       const response = await fetch(
@@ -351,6 +372,7 @@ export default function QuranReader({ onBack }) {
     }
   };
 
+  // change page
   const changePage = (nextPage) => {
     if (nextPage < 1 || nextPage > TOTAL_PAGES || pendingPageTurn !== null) {
       return;
@@ -400,6 +422,7 @@ export default function QuranReader({ onBack }) {
     }
   }, [pageData, loading, page, sura, displayOnlySurah, showDari, fontSize]);
 
+  // Book
   const bookmarkActive = Boolean(
     bookmark &&
     Number(bookmark.page) === Number(page) &&
@@ -444,16 +467,144 @@ export default function QuranReader({ onBack }) {
     setControlsOpen(false);
   };
 
+  const recitationVerses = useMemo(() => {
+    const verses = displayOnlySurah
+      ? (pageData?.verses || []).filter(
+          (verse) => Number(verse.verse_key.split(":")[0]) === displayOnlySurah,
+        )
+      : pageData?.verses || [];
+    return verses;
+  }, [pageData, displayOnlySurah]);
+
+  const activeRecitationVerseKey = recitationStarted
+    ? recitationVerses[recitationIndex]?.verse_key
+    : null;
+
+  // Follow the currently recited verse inside the Mushaf's own scroll area.
+  useEffect(() => {
+    if (!recitationPlaying || !activeRecitationVerseKey) return;
+
+    const frame = requestAnimationFrame(() => {
+      const pageElement = document.querySelector(".quran-page-content");
+      const activeVerse = pageElement?.querySelector(
+        '[data-recitation-active="true"]',
+      );
+
+      if (!pageElement || !activeVerse) return;
+
+      const pageRect = pageElement.getBoundingClientRect();
+      const verseRect = activeVerse.getBoundingClientRect();
+      const targetPosition =
+        pageElement.scrollTop +
+        verseRect.top -
+        pageRect.top -
+        pageElement.clientHeight * 0.35;
+
+      pageElement.scrollTo({
+        top: Math.max(0, targetPosition),
+        behavior: "smooth",
+      });
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [activeRecitationVerseKey, recitationPlaying, page]);
+
+  const playRecitation = async (startIndex = recitationIndex) => {
+    if (!recitationVerses.length) return;
+    const audio = audioRef.current;
+    if (!audio) return;
+    const safeIndex = Math.max(
+      0,
+      Math.min(startIndex, recitationVerses.length - 1),
+    );
+    setRecitationIndex(safeIndex);
+    setRecitationError("");
+    setRecitationLoading(true);
+    try {
+      const verseKey = recitationVerses[safeIndex].verse_key;
+      const response = await fetch(
+        `https://api.alquran.cloud/v1/ayah/${verseKey}/${selectedReciter}`,
+      );
+      if (!response.ok) throw new Error("Recitation audio is unavailable.");
+      const payload = await response.json();
+      const audioUrl = payload?.data?.audio;
+      if (!audioUrl) throw new Error("No audio was returned for this verse.");
+      audio.src = audioUrl;
+      audio.load();
+      await audio.play();
+      setRecitationStarted(true);
+      setRecitationPlaying(true);
+    } catch (err) {
+      setRecitationPlaying(false);
+      setRecitationError(err.message || "Could not start recitation.");
+    } finally {
+      setRecitationLoading(false);
+    }
+  };
+
+  const stopRecitation = () => {
+    pendingRecitationStartRef.current = null;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    setRecitationPlaying(false);
+    setRecitationStarted(false);
+  };
+
+  const goToRecitationVerse = (direction) => {
+    if (!recitationVerses.length) return;
+    const targetIndex = recitationIndex + direction;
+    if (targetIndex >= 0 && targetIndex < recitationVerses.length) {
+      playRecitation(targetIndex);
+      return;
+    }
+
+    const targetPage = page + (direction > 0 ? 1 : -1);
+    if (targetPage < 1 || targetPage > TOTAL_PAGES) return;
+    pendingRecitationStartRef.current = direction > 0 ? 0 : -1;
+    if (audioRef.current) audioRef.current.pause();
+    setRecitationPlaying(false);
+    changePage(targetPage);
+  };
+
+  const handleRecitationEnded = () => {
+    if (recitationIndex + 1 < recitationVerses.length) {
+      playRecitation(recitationIndex + 1);
+      return;
+    }
+
+    // Continue seamlessly onto the next Mushaf page.
+    if (page < TOTAL_PAGES) {
+      pendingRecitationStartRef.current = 0;
+      setRecitationPlaying(false);
+      changePage(page + 1);
+    } else {
+      setRecitationPlaying(false);
+      setRecitationStarted(false);
+      setRecitationIndex(0);
+    }
+  };
+
+  useEffect(() => {
+    if (loading || !pageData?.verses?.length) return;
+    const pendingIndex = pendingRecitationStartRef.current;
+    if (pendingIndex === null) return;
+    pendingRecitationStartRef.current = null;
+    const targetIndex =
+      pendingIndex < 0 ? recitationVerses.length - 1 : pendingIndex;
+    if (targetIndex >= 0) playRecitation(targetIndex);
+  }, [loading, pageData, recitationVerses]);
+
   return (
-    <main className="fixed inset-0 z-[9999] h-[100vh] h-[100dvh] w-full max-w-[100vw] min-w-0 overflow-hidden bg-[#fffdf7] p-0 text-[#183d30]">
-     
+    <main className="quran-reader-bg fixed inset-0 z-[9999] h-[100vh] h-[100dvh] w-full max-w-[100vw] min-w-0 overflow-hidden p-0 text-[#183d30]">
       <div className="relative flex h-full w-full min-w-0 flex-col overflow-hidden">
         <header
           className={`${controlsOpen ? "flex" : "hidden"} shrink-0 items-center justify-between gap-2 border-b border-[#e7dcc5] bg-[#fffdf7] px-3 py-2`}
         >
           <button
             onClick={onBack}
-            className="inline-flex min-h-8 mt-3  items-center gap-2 rounded-xl border border-[#d8c9a9] bg-[#fffdf7] px-4 text-sm font-semibold hover:border-[#b99a55]"
+            className="hidden sm:inline-flex min-h-8 mt-3 items-center gap-2 rounded-xl border border-[#d8c9a9] bg-[#fffdf7] px-4 text-sm font-semibold hover:border-[#b99a55]"
           >
             <ArrowLeft size={17} /> Back to Library
           </button>
@@ -462,7 +613,7 @@ export default function QuranReader({ onBack }) {
           </span>
         </header>
 
-        <section className="flex min-h-0 w-full min-w-0 flex-none flex-col overflow-hidden border-0 bg-[#fffdf7] shadow-none">
+        <section className="flex min-h-0 flex-1 w-full min-w-0 flex-col overflow-hidden border-0 bg-transparent shadow-none">
           <header
             className={`${controlsOpen ? "block" : "hidden"} shrink-0 bg-gradient-to-br from-[#063b2e] via-[#174b3a] to-[#063b2e] px-3 py-2 text-center text-[#fff4d7]`}
           >
@@ -673,28 +824,16 @@ export default function QuranReader({ onBack }) {
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-2 pb-[calc(env(safe-area-inset-bottom)+8px)]">
-            <div className="mx-auto w-full max-w-3xl min-w-0">
-              <div className="relative mb-3 text-left sm:text-center">
-                <div className="absolute left-0 right-0 top-1/2 border-t border-[#c7a45b]/50" />
-                <div className="relative inline-block bg-[#fffdf7] px-5 text-left sm:text-center">
-                  <p className="text-xs font-semibold tracking-wide text-[#987638]">
-                    PAGE {page}
-                  </p>
-                  <h2
-                    dir="rtl"
-                    className="mt-1 font-serif text-3xl font-bold text-[#174b3a] sm:text-4xl"
-                  >
-                    {active?.arabic || "سورة"}
-                  </h2>
-                  {/* <p className="mt-1 text-sm text-[#8b7955]">
-                    {active?.english || `Surah ${sura}`}
-                  </p> */}
-                </div>
-              </div>
+          <audio
+            ref={audioRef}
+            onEnded={handleRecitationEnded}
+            className="hidden"
+          />
 
+          <div className="quran-scroll-area min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pt-[112px] pb-[calc(env(safe-area-inset-bottom)+8px)] sm:pt-2">
+            <div className="mx-auto w-full max-w-3xl min-w-0 md:pt-15">
               {loading && (
-                <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-[#8b7955]">
+                <div className="flex min-h-48 flex-col items-center justify-center gap-3  text-[#8b7955]">
                   <LoaderCircle
                     size={28}
                     className="animate-spin text-[#987638}"
@@ -774,16 +913,23 @@ export default function QuranReader({ onBack }) {
 
                             {isAyahEnd ? (
                               <span
-                                aria-label={`Ayah ${word.verseNumber}`}
-                                title={`Ayah ${word.verseNumber}`}
-                                className="quran-ayah-stop mx-1 inline-flex align-middle"
+                                aria-label={`Ayah ${word.verseNumber}${word.verseKey === activeRecitationVerseKey ? ", currently recited" : ""}`}
+                                title={`Ayah ${word.verseNumber}${word.verseKey === activeRecitationVerseKey ? " · Currently recited" : ""}`}
+                                className={`quran-ayah-stop mx-1 inline-flex align-middle ${word.verseKey === activeRecitationVerseKey ? "rounded-full bg-[#f4d98b] ring-2 ring-[#b98b35] ring-offset-2 ring-offset-[#fffdf7]" : ""}`}
                               >
                                 <span className="quran-ayah-stop-number">
                                   {toArabicNumber(word.verseNumber)}
                                 </span>
                               </span>
                             ) : (
-                              <span className="inline">
+                              <span
+                                data-recitation-active={
+                                  word.verseKey === activeRecitationVerseKey
+                                    ? "true"
+                                    : undefined
+                                }
+                                className={`inline rounded-sm transition-colors duration-300 ${word.verseKey === activeRecitationVerseKey ? "bg-[#fff0bd] text-[#583d12] shadow-[0_1px_5px_rgba(185,139,53,0.28)]" : ""}`}
+                              >
                                 {(
                                   word.text_indopak_nastaleeq ||
                                   word.text ||
@@ -802,7 +948,7 @@ export default function QuranReader({ onBack }) {
                                   translationLanguage === "en" ? "ltr" : "rtl"
                                 }
                                 lang={translationLanguage}
-                                className="my-1 w-full clear-both border-b border-[#e9dfcb] py-2 leading-7 text-[#62533b]"
+                                className={`my-1 w-full clear-both border-b border-[#e9dfcb] py-2 leading-7 text-[#62533b] ${word.verseKey === activeRecitationVerseKey ? "rounded-lg bg-[#fff7df] px-3 ring-1 ring-[#d7b76c]" : ""}`}
                                 style={{
                                   direction:
                                     translationLanguage === "en"
@@ -878,10 +1024,110 @@ export default function QuranReader({ onBack }) {
         </section>
 
         <footer className="shrink-0 border-t border-[#e7dcc5] bg-[#fffdf7] py-2 text-center text-xs text-[#8b7955]">
-  © {new Date().getFullYear()} Yadgar Tech Production
-</footer>
+          © {new Date().getFullYear()} Yadgar Tech Production
+        </footer>
 
-        <div className="pointer-events-none absolute right-3 top-3 z-[10000] flex items-center gap-2 rounded-2xl border border-[#e8dcc4] bg-[#fffdf8]/95 p-1.5 shadow-[0_4px_14px_rgba(23,75,58,0.10)] backdrop-blur-sm">
+        <div className="pointer-events-none absolute left-1/2 top-3 z-[10000] flex w-[calc(100%-2rem)] max-w-3xl -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-xl border border-[#e8dcc4] bg-[#fffdf8]/95 p-1.5 shadow-[0_4px_14px_rgba(23,75,58,0.10)] backdrop-blur-sm">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to Library"
+            title="Back to Library"
+            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] shadow-sm sm:hidden"
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <select
+            aria-label="Choose Quran reciter"
+            title="Choose reciter"
+            value={selectedReciter}
+            onChange={(event) => {
+              stopRecitation();
+              setSelectedReciter(event.target.value);
+              setRecitationIndex(0);
+            }}
+            className="pointer-events-auto max-w-[104px] min-w-0 rounded-lg border border-[#ded1b5] bg-white px-2 py-2 text-[11px] text-[#5f5038] sm:max-w-[135px] sm:text-xs"
+          >
+            {reciters.map((reciter) => (
+              <option key={reciter.id} value={reciter.id}>
+                {reciter.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={page === 1 && recitationIndex === 0}
+            onClick={() => goToRecitationVerse(-1)}
+            aria-label="Previous recitation verse"
+            title="Previous verse"
+            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] disabled:opacity-35"
+          >
+            <ChevronLeft size={16} />
+          </button>
+
+          <button
+            type="button"
+            disabled={!recitationVerses.length || recitationLoading}
+            onClick={() =>
+              recitationPlaying
+                ? (audioRef.current?.pause(), setRecitationPlaying(false))
+                : playRecitation(recitationIndex)
+            }
+            aria-label={
+              recitationLoading
+                ? "Loading recitation"
+                : recitationPlaying
+                  ? "Pause recitation"
+                  : "Play recitation"
+            }
+            title={
+              recitationLoading
+                ? "Loading"
+                : recitationPlaying
+                  ? "Pause recitation"
+                  : "Play recitation"
+            }
+            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#b99a58] bg-[#174b3a] text-[#fff4d7] shadow-sm hover:bg-[#103b2d] disabled:opacity-40"
+          >
+            {recitationLoading ? (
+              <LoaderCircle size={15} className="animate-spin" />
+            ) : recitationPlaying ? (
+              <Pause size={15} />
+            ) : (
+              <Play size={15} />
+            )}
+          </button>
+          <button
+            type="button"
+            disabled={
+              page === TOTAL_PAGES &&
+              recitationIndex >= recitationVerses.length - 1
+            }
+            onClick={() => goToRecitationVerse(1)}
+            aria-label="Next recitation verse"
+            title="Next verse"
+            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] disabled:opacity-35"
+          >
+            <ChevronRight size={16} />
+          </button>
+          <button
+            type="button"
+            disabled={!recitationPlaying && !recitationLoading}
+            onClick={stopRecitation}
+            aria-label="Stop recitation"
+            title="Stop recitation"
+            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-green-900 text-[#6e6049] disabled:opacity-40"
+          >
+            <div className="!bg-black border border-black h-3 w-3" />
+          </button>
+          <span
+            className="pointer-events-none hidden max-w-[72px] truncate text-[10px] text-[#8b7955] sm:inline"
+            title="Recitation verse progress"
+          >
+            {recitationStarted
+              ? `${recitationIndex + 1}/${recitationVerses.length}`
+              : "Recite"}
+          </span>
           <button
             type="button"
             onClick={() => {
@@ -954,14 +1200,18 @@ export default function QuranReader({ onBack }) {
               controlsOpen ? "Hide Quran controls" : "Show Quran controls"
             }
             aria-pressed={controlsOpen}
-            title={controlsOpen ? "Hide controls" : "Show controls"}
-            className={`pointer-events-auto flex h-9 w-9 items-center justify-center rounded-xl border border-transparent transition-colors ${
+            title={controlsOpen ? "Hide Quran controls" : "Show Quran controls"}
+            className={`pointer-events-auto group relative flex h-9 w-9 items-center justify-center rounded-xl border border-transparent transition-colors ${
               controlsOpen
                 ? "bg-[#174b3a] text-white"
                 : "bg-transparent text-[#174b3a] hover:bg-[#f3eee3]"
             }`}
           >
             <PanelTop size={18} />
+
+            <span className="pointer-events-none absolute left-1/2 top-full z-[10001] mt-2 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#174b3a] px-2.5 py-1.5 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+              {controlsOpen ? "Hide Quran controls" : "Show Quran controls"}
+            </span>
           </button>
         </div>
       </div>

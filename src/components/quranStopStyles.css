@@ -41,8 +41,9 @@ body,
   max-height: calc(100dvh - 230px);
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: #c7a45b #fffdf7;
+ scrollbar-width: none !important;
+-ms-overflow-style: none !important;
+-webkit-overflow-scrolling: touch;
 }
 
 /* Paper page-turn effect */
@@ -239,5 +240,122 @@ body,
 @media (min-width: 1024px) {
   .quran-mushaf-text {
     line-height: 2.2 !important;
+  }
+}
+
+/* Hide scrollbar but keep smooth scrolling */
+.quran-scroll-area {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.quran-scroll-area::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Traditional Mushaf frame */
+.quran-page-content {
+  position: relative;
+  box-sizing: border-box;
+  border: 1.5px solid #b79a58 !important;
+  border-radius: 0 !important;
+  background: #fffdf7 !important;
+
+  /* Keep text safely inside the frame */
+  padding: 26px 24px !important;
+
+  box-shadow:
+    inset 0 0 0 4px #fffdf7,
+    inset 0 0 0 5px rgba(183, 154, 88, 0.75);
+}
+
+/* Remove the previous decorative overlay */
+.quran-page-content::before {
+  content: none !important;
+}
+
+/* Keep Arabic text within the inner frame */
+.quran-page-content .quran-mushaf-text {
+  position: relative;
+  z-index: 1;
+  max-width: 100%;
+}
+
+/* Force hide Quran reader scrollbars */
+.quran-page-content,
+.quran-scroll-area {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+  scrollbar-color: transparent transparent !important;
+}
+
+.quran-page-content::-webkit-scrollbar,
+.quran-scroll-area::-webkit-scrollbar,
+.quran-page-content *::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
+.quran-page-content::-webkit-scrollbar-thumb,
+.quran-scroll-area::-webkit-scrollbar-thumb {
+  background: transparent !important;
+  border: none !important;
+}
+
+/* Mosque background for Quran reader */
+.quran-reader-bg {
+  background-image:
+    linear-gradient(
+      rgba(255, 253, 247, 0.25),
+      rgba(255, 253, 247, 0.25)
+    ),
+    url("/assets/mosque.png");
+
+  background-repeat: no-repeat;
+  background-position: center center;
+
+  /* Preserve the original image proportions */
+  background-size: 100% 100%;
+
+  background-attachment: fixed;
+}
+
+/* Keep the Quran reading page clean and readable */
+.quran-page-content {
+  background-color: #fffdf7 !important;
+}
+
+/* Mobile background */
+@media (max-width: 640px) {
+  .quran-reader-bg {
+    background-attachment: scroll;
+    background-position: center;
+  }
+}
+
+/* Full-screen mosque background */
+.quran-reader-bg {
+  width: 100%;
+  height: 100%;
+  min-height: 100dvh;
+
+  background-color: #e8e2d5;
+  background-image: url("/assets/mosque.png");
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: cover;
+  background-attachment: fixed;
+}
+
+@media (max-width: 640px) {
+  .quran-reader-bg {
+    background-attachment: scroll;
+    background-position: center;
+    background-size: cover;
   }
 }

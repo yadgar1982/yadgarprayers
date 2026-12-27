@@ -47,20 +47,21 @@ const getCalendarDates = (selectedTimezone) => {
   ];
 
   // Islamic Lunar Hijri month names
+
   const lunarMonths = [
-    "محرم",
-    "صفر",
-    "ربیع‌الاول",
-    "ربیع‌الثانی",
-    "جمادی‌الاول",
-    "جمادی‌الثانی",
-    "رجب",
-    "شعبان",
-    "رمضان",
-    "شوال",
-    "ذوالقعده",
-    "ذوالحجه",
-  ];
+  "مُحَرَّم الحَرَام",
+  "صَفَر المُظَفَّر",
+  "رَبِيع الأَوَّل",
+  "رَبِيع الآخِر",
+  "جُمَادَى الأُولَى",
+  "جُمَادَى الآخِرَة",
+  "رَجَب المُرَجَّب",
+  "شَعْبَان المُعَظَّم",
+  "رَمَضَان المُبَارَك",
+  "شَوَّال المُكَرَّم",
+  "ذُو القَعْدَة",
+  "ذُو الحِجَّة",
+];
 
   const solarParts = new Intl.DateTimeFormat("en-u-ca-persian-nu-latn", {
     timeZone: selectedTimezone,
@@ -170,18 +171,18 @@ const getQamariMonthCalendar = (currentTime, selectedTimezone) => {
     "حوت",
   ];
   const lunarMonths = [
-    "محرم",
-    "صفر",
-    "ربیع‌الاول",
-    "ربیع‌الثانی",
-    "جمادی‌الاول",
-    "جمادی‌الثانی",
-    "رجب",
-    "شعبان",
-    "رمضان",
-    "شوال",
-    "ذوالقعده",
-    "ذوالحجه",
+    "مُحَرَّم الحَرَام",
+  "صَفَر المُظَفَّر",
+  "رَبِيع الأَوَّل",
+  "رَبِيع الآخِر",
+  "جُمَادَى الأُولَى",
+  "جُمَادَى الآخِرَة",
+  "رَجَب المُرَجَّب",
+  "شَعْبَان المُعَظَّم",
+  "رَمَضَان المُبَارَك",
+  "شَوَّال المُكَرَّم",
+  "ذُو القَعْدَة",
+  "ذُو الحِجَّة",
   ];
   const days = [];
   for (let i = 0; i < 30; i++) {
@@ -222,6 +223,8 @@ const App = () => {
   const [showRamadanCalendar, setShowRamadanCalendar] = useState(
     () => localStorage.getItem("showRamadanCalendar") === "true",
   );
+  const [activeTooltip, setActiveTooltip] = useState("");
+  const tooltipTimerRef = useRef(null);
 
   useEffect(() => {
     localStorage.setItem("showRamadanCalendar", String(showRamadanCalendar));
@@ -942,35 +945,63 @@ const App = () => {
     }
   };
 
-  // Detect current location
-  const detectLocation = () => {
-    setLocationMessage("");
+  // Detect current browser location, with saved-city fallback
+  const detectLocation = (savedLocations = [], savedLocationId = "") => {
+    setLocationMessage("Detecting your location...");
+
+    const useSavedLocation = () => {
+      const savedCity = savedLocations.find(
+        (location) => location._id === savedLocationId,
+      );
+
+      if (!savedCity) {
+        setLocationMessage(
+          "Unable to detect your location. Please select a saved city.",
+        );
+        return;
+      }
+
+      const timezone =
+        savedCity.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+      setSelectedLocation(savedCity._id);
+      setCurrentCity(`${savedCity.city}, ${savedCity.country}`);
+      setSelectedTimezone(timezone);
+      setLocationMessage("");
+
+      getPrayerTimes(
+        savedCity.latitude,
+        savedCity.longitude,
+        calculationMethod,
+        asrMethod,
+        timezone,
+      );
+    };
 
     if (!navigator.geolocation) {
-      setLocationMessage("Your browser does not support location detection.");
+      useSavedLocation();
       return;
     }
-
-    setLocationMessage("Detecting your location...");
 
     navigator.geolocation.getCurrentPosition(
       async (position) => {
         const { latitude, longitude } = position.coords;
-
-        console.log("Detected Latitude:", latitude);
-        console.log("Detected Longitude:", longitude);
-
         const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        setSelectedTimezone(timezone);
 
         setSelectedLocation("");
+        setSelectedTimezone(timezone);
+        setLocationMessage("");
+
         try {
           const locationResponse = await fetch(
             `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`,
           );
 
-          const locationData = await locationResponse.json();
+          if (!locationResponse.ok) {
+            throw new Error("Reverse geocoding request failed");
+          }
 
+          const locationData = await locationResponse.json();
           const cityName =
             locationData.city ||
             locationData.locality ||
@@ -978,7 +1009,7 @@ const App = () => {
 
           setCurrentCity(cityName || "Your Current Location");
         } catch (error) {
-          console.error("Reverse geocoding error:", error);
+          console.warn("Reverse geocoding unavailable:", error);
           setCurrentCity("Your Current Location");
         }
 
@@ -991,32 +1022,40 @@ const App = () => {
         );
       },
       (error) => {
-        console.error("Location error:", error);
-
-        setLocationMessage(
-          "Location permission denied or unavailable. Please select a saved city.",
-        );
+        console.warn("Browser location detection failed:", error.message);
+        useSavedLocation();
       },
       {
         enableHighAccuracy: true,
-        timeout: 10000,
+        timeout: 15000,
         maximumAge: 60000,
       },
     );
   };
 
-  // Always use current location when the app opens
+  // Load saved locations, then request browser location exactly once.
   useEffect(() => {
-    getLocations();
-    localStorage.removeItem("selectedLocation");
-    setSelectedLocation("");
-    detectLocation();
+    let isMounted = true;
+
+    const initializeLocation = async () => {
+      const savedLocationId = localStorage.getItem("selectedLocation") || "";
+      const loadedLocations = (await getLocations()) || [];
+
+      if (!isMounted) return;
+
+      detectLocation(loadedLocations, savedLocationId);
+    };
+
+    initializeLocation();
 
     const timer = setInterval(() => {
       setCurrentTime(new Date());
     }, 1000);
 
-    return () => clearInterval(timer);
+    return () => {
+      isMounted = false;
+      clearInterval(timer);
+    };
   }, []);
   // Handle saved city selection
   const handleLocationChange = (event) => {
@@ -1526,8 +1565,8 @@ const App = () => {
   const qamariCalendar = getQamariMonthCalendar(currentTime, selectedTimezone);
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-[#020b09] via-[#071b16] to-[#020806] px-2 p-4 text-[#f5eedc]">
-      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(24,112,77,0.20),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(184,145,67,0.08),_transparent_45%)]" />
+    <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-[#071226] via-[#10264a] to-[#050d1c] px-3 py-5 text-[#f5f7fc] sm:px-5 sm:py-7">
+      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(38,103,190,0.24),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(184,145,67,0.08),_transparent_45%)]" />
 
       {/* Success Notification */}
       <div className="fixed right-5 top-5 z-50">
@@ -1535,15 +1574,13 @@ const App = () => {
           <div
             className={`flex items-center gap-3 rounded-xl border px-5 py-4 shadow-xl ${
               notification.type === "success"
-                ? "border-emerald-200 bg-white text-emerald-800"
+                ? "border-blue-200 bg-white text-blue-800"
                 : "border-red-200 bg-white text-red-800"
             }`}
           >
             <div
               className={`flex h-10 w-10 items-center justify-center rounded-full ${
-                notification.type === "success"
-                  ? "bg-emerald-100"
-                  : "bg-red-100"
+                notification.type === "success" ? "bg-blue-100" : "bg-red-100"
               }`}
             >
               {notification.type === "success" ? "✓" : "!"}
@@ -1609,16 +1646,28 @@ const App = () => {
       {/* Header */}
 
       {/* GLOBAL ADHAN BRAND & CALENDAR CARD */}
-      <div className="mx-auto mt-4 w-full max-w-5xl overflow-hidden rounded-2xl border border-[#c5a45e]/70 bg-[#fffdf7] shadow-[0_12px_35px_rgba(23,75,58,0.13)]">
-        {/* UNIFIED EMERALD BRAND & GREETING */}
+      <div className="mx-auto mt-3 w-full max-w-5xl overflow-hidden  border border-[#d8bd78]/75 bg-[#fbfdff] shadow-[0_24px_65px_rgba(2,10,28,0.34)] rounded-xl">
+        {/* UNIFIED BLUE ARCH BRAND & GREETING */}
         <div
-          className={`sky-banner sky-${skyPhase} relative isolate overflow-hidden rounded-t-xl max-w-6xl px-5 `}
+          className={`sky-banner sky-${skyPhase} relative isolate overflow-hidden max-w-6xl px-5 `}
           style={{
             background:
-              "linear-gradient(135deg, #082f26 0%, #14513d 50%, #082f26 100%)",
-            minHeight: "270px",
+              "radial-gradient(ellipse at 50% 0%, rgba(80,133,205,.42), transparent 48%), linear-gradient(135deg, #091a38 0%, #163d75 52%, #0a1b39 100%)",
+            minHeight: "286px",
           }}
         >
+          {/* Decorative Islamic arch frame */}
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 flex justify-center"
+            aria-hidden="true"
+          >
+            <div className="mt-3 h-[245px] w-[min(76%,560px)] rounded-t-[50%] border-x border-t border-[#e3c982]/55 bg-gradient-to-b from-[#ffffff]/[0.07] to-transparent shadow-[0_-8px_45px_rgba(130,174,230,0.10)] sm:h-[265px]" />
+          </div>
+          <div
+            className="pointer-events-none absolute left-1/2 top-5 z-[1] h-2 w-2 -translate-x-1/2 rotate-45 border border-[#e8c879] bg-[#1d4f91]"
+            aria-hidden="true"
+          />
+
           {/* Background pattern */}
           <div
             className="pointer-events-none absolute inset-0 opacity-[0.10]"
@@ -1650,27 +1699,28 @@ const App = () => {
           <div className="sky-cloud cloud-two" />
 
           {/* Greeting content */}
-          <div className="relative z-10 flex flex-col items-center">
-            <p className="mb-3 text-xs font-semibold tracking-[0.4em] text-[#e8c879] sm:text-lg">
+
+          <div className=" relative z-10 flex min-h-[220px] w-full  flex-col items-center justify-center px-3 py-8 text-center sm:min-h-[260px] sm:px-5 sm:py-10 md:min-h-[286px] md:px-8 md:py-12">
+            <p className="mb-2 text-[10px] font-semibold tracking-[0.25em] text-[#e8c879] sm:mb-3 sm:text-sm sm:tracking-[0.35em] md:text-lg md:tracking-[0.4em]">
               ۞ Y A D G A R ۞
             </p>
 
-            <h1 className="mb-6 font-serif text-2xl font-bold uppercase tracking-[0.10em] text-[#f4dfa9] sm:text-4xl">
-              ISLAMIC CALENDAR
+            <h1 className="mb-4 max-w-full font-serif text-lg font-bold uppercase leading-tight tracking-[0.08em] text-[#f4dfa9] sm:mb-5 sm:text-2xl sm:tracking-[0.10em] md:mb-6 md:text-4xl">
+              ISLAMIC APP
             </h1>
 
-            <h2 className="font-serif text-3xl font-bold text-[#fff4d7] drop-shadow-lg sm:text-5xl">
+            <h2 className="max-w-full break-words font-serif text-2xl font-bold leading-tight text-[#fff4d7] drop-shadow-lg sm:text-4xl md:text-5xl">
               {greeting}
             </h2>
 
-            <p className="mt-3 font-serif text-xs italic text-[#f4e7c6] sm:text-sm">
+            <p className="mt-2 max-w-[95%] text-balance font-serif text-[11px] italic leading-relaxed text-[#f4e7c6] sm:mt-3 sm:text-sm md:text-base">
               {greetingMessage[skyPhase]}
             </p>
           </div>
         </div>
 
         {/* CALENDAR SECTION */}
-        <div className="px-3 py-5 sm:px-7 sm:py-6">
+        <div className="bg-gradient-to-b from-[#fbfdff] to-[#f1f6fc] px-4 py-6 sm:px-9 sm:py-7">
           <div className="mb-4 flex items-center justify-center gap-3">
             <span className="h-px flex-1 bg-gradient-to-r from-transparent to-[#c5a45e]" />
             <span className="text-lg text-[#b18b45]">۞</span>
@@ -1682,14 +1732,14 @@ const App = () => {
             <div className="min-w-0 px-1.5 text-center sm:px-4">
               <p
                 dir="rtl"
-                className="text-xs font-semibold text-[#98733c] sm:text-sm"
+                className="text-xs font-semibold text-[#8a7045] sm:text-sm"
               >
                 هجری شمسی
               </p>
 
               <p
                 dir="rtl"
-                className="mt-2 break-words font-serif text-sm font-bold leading-relaxed text-[#174b3a] sm:text-lg"
+                className="mt-2 break-words font-serif text-sm font-bold leading-relaxed text-[#173d72] sm:text-lg"
               >
                 {calendarDates.solar.day} - {calendarDates.solar.month} -{" "}
                 {calendarDates.solar.year}
@@ -1700,14 +1750,14 @@ const App = () => {
             <div className="min-w-0 px-1.5 text-center sm:px-4">
               <p
                 dir="rtl"
-                className="text-xs font-semibold text-[#98733c] sm:text-sm"
+                className="text-xs font-semibold text-[#8a7045] sm:text-sm"
               >
                 هجری قمری
               </p>
 
               <p
                 dir="rtl"
-                className="mt-2 break-words font-serif text-sm font-bold leading-relaxed text-[#174b3a] sm:text-lg"
+                className="mt-2 break-words font-serif text-sm font-bold leading-relaxed text-[#173d72] sm:text-lg"
               >
                 {calendarDates.lunar.day} - {calendarDates.lunar.month} -{" "}
                 {calendarDates.lunar.year}
@@ -1716,13 +1766,13 @@ const App = () => {
 
             {/* GREGORIAN */}
             <div className="min-w-0 px-1.5 text-center sm:px-4">
-              <p className="text-xs font-semibold text-[#98733c] sm:text-sm">
+              <p className="text-xs font-semibold text-[#8a7045] sm:text-sm">
                 میلادی
               </p>
 
               <p
                 dir="ltr"
-                className="mt-2 font-serif text-sm font-bold leading-relaxed text-[#174b3a] sm:text-lg"
+                className="mt-2 font-serif text-sm font-bold leading-relaxed text-[#173d72] sm:text-lg"
               >
                 {calendarDates.gregorian}
               </p>
@@ -1738,89 +1788,125 @@ const App = () => {
       </div>
 
       {/* Main Navigation Buttons */}
-
-      <div className="mx-auto mt-4 flex w-full max-w-4xl flex-wrap items-center justify-center gap-2 px-3">
-        {/* Islamic Calendar */}
+      <div className="mx-auto mt-3 flex w-full max-w-4xl flex-nowrap items-center justify-center gap-2 px-2 sm:mt-5 sm:gap-4 sm:px-3">
+        {/* Calendar */}
         <button
           type="button"
+          aria-label="Calendar"
+          onTouchStart={() => {
+            setActiveTooltip("Calendar");
+            clearTimeout(tooltipTimerRef.current);
+            tooltipTimerRef.current = setTimeout(() => setActiveTooltip(""), 1800);
+          }}
           onClick={() => {
             setActiveSection("calendar");
             setShowRamadanCalendar(true);
           }}
-          className={`group relative flex h-10 items-center justify-center gap-1.5 rounded-lg border px-2 text-[#fff4d7] transition-all duration-300 ${
+          className={[
+            "group relative z-10 flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-full border px-1 text-[#fff4d7] transition-all duration-300 sm:h-11 sm:flex-none sm:px-6",
+            "bg-gradient-to-br from-[#527db5] via-[#173e73] to-[#071a38]",
+            "shadow-[inset_2px_2px_5px_rgba(255,255,255,0.4),inset_-3px_-4px_8px_rgba(0,0,0,0.55),0_3px_8px_rgba(0,0,0,0.4)]",
+            "hover:-translate-y-1 hover:border-[#ffe6a5] hover:shadow-[0_0_15px_rgba(232,200,121,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e8c879] active:scale-95",
             calendarDates.lunar.month === "رمضان"
-              ? "ramadan-glow border-[#f4d27c] bg-gradient-to-br from-green-700 to-green-900"
-              : "border-[#c5a45e]/60 bg-gradient-to-br from-[#103d30] to-[#1c5943] shadow-sm hover:border-[#e5ca83] hover:shadow-md"
-          }`}
+              ? "ramadan-glow border-[#f4d27c] ring-1 ring-[#f4d27c]/50"
+              : "border-[#d9bd79]/70",
+          ].join(" ")}
         >
-          <CalendarDays
-            size={16}
-            strokeWidth={1.7}
-            className="shrink-0 text-[#e8c879] group-hover:scale-110"
-          />
-          <span className="whitespace-nowrap font-serif text-xs font-medium">
+          <span className="pointer-events-none absolute left-[18%] top-0.5 h-2 w-8 rounded-full bg-white/30 blur-md" />
+          <span className="pointer-events-none absolute inset-[1px] rounded-full border border-white/15" />
+          <CalendarDays size={17} strokeWidth={1.8} className="relative z-10 shrink-0 text-[#ffe39b] transition-transform group-hover:scale-110" />
+          <span className="relative z-10 hidden whitespace-nowrap font-serif text-sm font-semibold sm:inline">Calendar</span>
+          <span
+            className={[
+              "pointer-events-none absolute bottom-full left-1/2 z-[100] mb-3 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#d9bd79] bg-gradient-to-br from-[#173e73] to-[#071a38] px-3 py-1.5 text-xs font-serif font-semibold text-[#fff4d7] shadow-[0_0_14px_rgba(232,200,121,0.45)] transition-all duration-200",
+              activeTooltip === "Calendar" ? "translate-y-0 scale-100 opacity-100" : "translate-y-1 scale-95 opacity-0",
+              "sm:group-hover:translate-y-0 sm:group-hover:scale-100 sm:group-hover:opacity-100",
+            ].join(" ")}
+          >
             Calendar
+            <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-[#d9bd79] bg-[#102b57]" />
           </span>
         </button>
 
         {/* Duas */}
         <button
           type="button"
+          aria-label="Duas"
+          onTouchStart={() => {
+            setActiveTooltip("Duas");
+            clearTimeout(tooltipTimerRef.current);
+            tooltipTimerRef.current = setTimeout(() => setActiveTooltip(""), 1800);
+          }}
           onClick={() => {
             setShowRamadanCalendar(false);
             setActiveSection("duas");
           }}
-          className="group flex h-10 items-center justify-center gap-1.5 rounded-lg border border-[#c5a45e]/60 bg-gradient-to-br from-[#103d30] to-[#1c5943] px-2 text-[#fff4d7] shadow-sm transition-all duration-200 hover:border-[#e5ca83] hover:shadow-md"
+          className="group relative z-10 flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-full border border-[#d9bd79]/70 bg-gradient-to-br from-[#527db5] via-[#173e73] to-[#071a38] px-1 text-[#fff4d7] shadow-[inset_2px_2px_5px_rgba(255,255,255,0.4),inset_-3px_-4px_8px_rgba(0,0,0,0.55),0_3px_8px_rgba(0,0,0,0.4)] transition-all duration-300 hover:-translate-y-1 hover:border-[#ffe6a5] hover:shadow-[0_0_15px_rgba(142,216,192,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e8c879] active:scale-95 sm:h-11 sm:flex-none sm:px-6"
         >
-          <BookOpenText
-            size={16}
-            strokeWidth={1.7}
-            className="shrink-0 text-[#8ed8c0] group-hover:scale-110"
-          />
-          <span className="whitespace-nowrap font-serif text-xs font-medium">
+          <span className="pointer-events-none absolute left-[18%] top-0.5 h-2 w-8 rounded-full bg-white/30 blur-md" />
+          <span className="pointer-events-none absolute inset-[1px] rounded-full border border-white/15" />
+          <BookOpenText size={17} strokeWidth={1.8} className="relative z-10 shrink-0 text-[#a4f1d7] transition-transform group-hover:scale-110" />
+          <span className="relative z-10 hidden whitespace-nowrap font-serif text-sm font-semibold sm:inline">Duas</span>
+          <span
+            className={[
+              "pointer-events-none absolute bottom-full left-1/2 z-[100] mb-3 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#d9bd79] bg-gradient-to-br from-[#173e73] to-[#071a38] px-3 py-1.5 text-xs font-serif font-semibold text-[#fff4d7] shadow-[0_0_14px_rgba(142,216,192,0.45)] transition-all duration-200",
+              activeTooltip === "Duas" ? "translate-y-0 scale-100 opacity-100" : "translate-y-1 scale-95 opacity-0",
+              "sm:group-hover:translate-y-0 sm:group-hover:scale-100 sm:group-hover:opacity-100",
+            ].join(" ")}
+          >
             Duas
+            <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-[#d9bd79] bg-[#102b57]" />
           </span>
         </button>
 
-        {/* Islamic Books */}
+        {/* Books */}
         <button
           type="button"
+          aria-label="Books"
+          onTouchStart={() => {
+            setActiveTooltip("Books");
+            clearTimeout(tooltipTimerRef.current);
+            tooltipTimerRef.current = setTimeout(() => setActiveTooltip(""), 1800);
+          }}
           onClick={() => {
             setShowRamadanCalendar(false);
             setActiveSection("books");
           }}
-          className="group flex h-10 items-center justify-center gap-1.5 rounded-lg border border-[#c5a45e]/60 bg-gradient-to-br from-[#103d30] to-[#1c5943] px-2 text-[#fff4d7] shadow-sm transition-all duration-200 hover:border-[#e5ca83] hover:shadow-md"
+          className="group relative z-10 flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-full border border-[#d9bd79]/70 bg-gradient-to-br from-[#527db5] via-[#173e73] to-[#071a38] px-1 text-[#fff4d7] shadow-[inset_2px_2px_5px_rgba(255,255,255,0.4),inset_-3px_-4px_8px_rgba(0,0,0,0.55),0_3px_8px_rgba(0,0,0,0.4)] transition-all duration-300 hover:-translate-y-1 hover:border-[#ffe6a5] hover:shadow-[0_0_15px_rgba(232,166,107,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e8c879] active:scale-95 sm:h-11 sm:flex-none sm:px-6"
         >
-          <BookMarked
-            size={16}
-            strokeWidth={1.7}
-            className="shrink-0 text-[#e8a66b] group-hover:scale-110"
-          />
-          <span className="whitespace-nowrap font-serif text-xs font-medium">
+          <span className="pointer-events-none absolute left-[18%] top-0.5 h-2 w-8 rounded-full bg-white/30 blur-md" />
+          <span className="pointer-events-none absolute inset-[1px] rounded-full border border-white/15" />
+          <BookMarked size={17} strokeWidth={1.8} className="relative z-10 shrink-0 text-[#ffc18c] transition-transform group-hover:scale-110" />
+          <span className="relative z-10 hidden whitespace-nowrap font-serif text-sm font-semibold sm:inline">Books</span>
+          <span
+            className={[
+              "pointer-events-none absolute bottom-full left-1/2 z-[100] mb-3 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#d9bd79] bg-gradient-to-br from-[#173e73] to-[#071a38] px-3 py-1.5 text-xs font-serif font-semibold text-[#fff4d7] shadow-[0_0_14px_rgba(232,166,107,0.45)] transition-all duration-200",
+              activeTooltip === "Books" ? "translate-y-0 scale-100 opacity-100" : "translate-y-1 scale-95 opacity-0",
+              "sm:group-hover:translate-y-0 sm:group-hover:scale-100 sm:group-hover:opacity-100",
+            ].join(" ")}
+          >
             Books
+            <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-[#d9bd79] bg-[#102b57]" />
           </span>
         </button>
 
         {/* Settings */}
         <button
           type="button"
+          aria-label="Settings"
+          onTouchStart={() => {
+            setActiveTooltip("Settings");
+            clearTimeout(tooltipTimerRef.current);
+            tooltipTimerRef.current = setTimeout(() => setActiveTooltip(""), 1800);
+          }}
           onClick={() => {
             setShowRamadanCalendar(false);
-
             const isOpening = activeSection !== "settings";
-
             setActiveSection(isOpening ? "settings" : "");
 
             if (isOpening) {
-              setNotification({
-                message: "Scroll down to manage your app",
-                type: "success",
-              });
-
-              setTimeout(() => {
-                setNotification({ message: "", type: "success" });
-              }, 5000);
-
+              setNotification({ message: "Scroll down to manage your app", type: "success" });
+              setTimeout(() => setNotification({ message: "", type: "success" }), 5000);
               setTimeout(() => {
                 window.scrollTo({
                   top: document.documentElement.scrollHeight * 0.5,
@@ -1828,24 +1914,28 @@ const App = () => {
                 });
               }, 150);
             } else {
-              window.scrollTo({
-                top: 0,
-                behavior: "smooth",
-              });
+              window.scrollTo({ top: 0, behavior: "smooth" });
             }
           }}
-          className="group flex h-10 items-center justify-center gap-1.5 rounded-lg border border-[#c5a45e]/60 bg-gradient-to-br from-[#103d30] to-[#1c5943] px-2 text-[#fff4d7] shadow-sm transition-all duration-200 hover:border-[#e5ca83] hover:shadow-md"
+          className="group relative z-10 flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-full border border-[#d9bd79]/70 bg-gradient-to-br from-[#527db5] via-[#173e73] to-[#071a38] px-1 text-[#fff4d7] shadow-[inset_2px_2px_5px_rgba(255,255,255,0.4),inset_-3px_-4px_8px_rgba(0,0,0,0.55),0_3px_8px_rgba(0,0,0,0.4)] transition-all duration-300 hover:-translate-y-1 hover:border-[#ffe6a5] hover:shadow-[0_0_15px_rgba(214,181,239,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e8c879] active:scale-95 sm:h-11 sm:flex-none sm:px-6"
         >
-          <Settings
-            size={16}
-            strokeWidth={1.7}
-            className="shrink-0 text-[#d6b5ef] transition-transform group-hover:rotate-45"
-          />
-          <span className="whitespace-nowrap font-serif text-xs font-medium">
+          <span className="pointer-events-none absolute left-[18%] top-0.5 h-2 w-8 rounded-full bg-white/30 blur-md" />
+          <span className="pointer-events-none absolute inset-[1px] rounded-full border border-white/15" />
+          <Settings size={17} strokeWidth={1.8} className="relative z-10 shrink-0 text-[#e7c8ff] transition-transform duration-500 group-hover:rotate-45" />
+          <span className="relative z-10 hidden whitespace-nowrap font-serif text-sm font-semibold sm:inline">Settings</span>
+          <span
+            className={[
+              "pointer-events-none absolute bottom-full left-1/2 z-[100] mb-3 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#d9bd79] bg-gradient-to-br from-[#173e73] to-[#071a38] px-3 py-1.5 text-xs font-serif font-semibold text-[#fff4d7] shadow-[0_0_14px_rgba(214,181,239,0.45)] transition-all duration-200",
+              activeTooltip === "Settings" ? "translate-y-0 scale-100 opacity-100" : "translate-y-1 scale-95 opacity-0",
+              "sm:group-hover:translate-y-0 sm:group-hover:scale-100 sm:group-hover:opacity-100",
+            ].join(" ")}
+          >
             Settings
+            <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-[#d9bd79] bg-[#102b57]" />
           </span>
         </button>
       </div>
+
 
       {/* Qibla Compass Modal */}
       {activeSection === "qibla" && (
@@ -1876,6 +1966,7 @@ const App = () => {
         </div>
       )}
 
+      {/* Prayer time */}
       <main className="mx-auto w-full max-w-5xl px-0 py-10">
         {/* Prayer Times */}
         <section className="relative mx-auto mb-8 w-full max-w-5xl rounded-[28px] border-[3px] border-double border-[#c5a45e] bg-[#fdfbf5]/60 px-3 py-5 shadow-[0_8px_28px_rgba(139,107,50,0.10)] sm:px-6 sm:py-7">
@@ -1890,14 +1981,14 @@ const App = () => {
               <span className="h-px w-10 bg-[#c5a45e]/70" />
             </div>
 
-            <h2 className="font-serif text-2xl font-bold tracking-wide text-[#174b3a] sm:text-3xl">
+            <h2 className="font-serif text-2xl font-bold tracking-wide text-[#173d72] sm:text-3xl">
               Today's Prayer Times
             </h2>
 
             <button
               type="button"
               onClick={openQiblaCompass}
-              className="mt-4 inline-flex items-center gap-2 rounded-full border border-[#c5a45e]/60 bg-[#174b3a] px-5 py-2 text-sm text-[#f4dfa9] shadow-sm transition-all duration-200 hover:border-[#e5c77f] hover:bg-[#21634b]"
+              className="mt-4 inline-flex items-center gap-2 rounded-full border border-[#c5a45e]/60 bg-[#173d72] px-5 py-2 text-sm text-[#f4dfa9] shadow-sm transition-all duration-200 hover:border-[#e5c77f] hover:bg-[#245ca3]"
             >
               <Compass size={16} strokeWidth={1.6} />
               <span className="font-serif tracking-wide">Find Qibla</span>
@@ -1905,13 +1996,9 @@ const App = () => {
           </div>
 
           {/* Loading State */}
-
-          {/* Loading State */}
-
-          {/* Loading State */}
           {prayerLoading && (
-            <div className="rounded-2xl border border-[#e8d9b5] bg-[#fffdf7] px-5 py-10 text-center shadow-sm">
-              <div className="mx-auto mb-3 h-7 w-7 animate-spin rounded-full border-2 border-[#e8d9b5] border-t-[#174b3a]" />
+            <div className="rounded-2xl border border-[#cbd9ec] bg-[#fffdf7] px-5 py-10 text-center shadow-sm">
+              <div className="mx-auto mb-3 h-7 w-7 animate-spin rounded-full border-2 border-[#cbd9ec] border-t-[#173d72]" />
               <p className="text-sm font-medium text-[#8b7040]">
                 Loading prayer times...
               </p>
@@ -1920,12 +2007,12 @@ const App = () => {
 
           {/* Empty State */}
           {!prayerLoading && !prayerTimes && (
-            <div className="rounded-2xl border border-[#e8d9b5] bg-[#fffdf7] px-5 py-10 text-center shadow-sm">
+            <div className="rounded-2xl border border-[#cbd9ec] bg-[#fffdf7] px-5 py-10 text-center shadow-sm">
               <div className="mb-3 text-3xl text-[#b18b45]">✧</div>
-              <p className="font-serif text-lg text-[#174b3a]">
+              <p className="font-serif text-lg text-[#173d72]">
                 Your Prayer Schedule
               </p>
-              <p className="mt-2 text-sm text-[#927d5c]">
+              <p className="mt-2 text-sm text-[#667995]">
                 Select or detect a location to see prayer times.
               </p>
             </div>
@@ -2049,7 +2136,7 @@ const App = () => {
                 {/* Next prayer and live clock */}
                 <div className="mt-5 grid grid-cols-2 items-center gap-3">
                   <div className="text-center">
-                    <p className="text-xs font-medium text-[#96764d]">
+                    <p className="text-xs font-medium text-[#687d98]">
                       Next Prayer
                     </p>
                     <p className="mt-1 font-serif text-2xl font-bold text-[#81552c]">
@@ -2065,7 +2152,7 @@ const App = () => {
                   </div>
 
                   <div className="text-center">
-                    <p className="text-xs font-medium text-[#96764d]">
+                    <p className="text-xs font-medium text-[#687d98]">
                       Current Time
                     </p>
                     <p
@@ -2080,7 +2167,7 @@ const App = () => {
                         })
                         .replace(/\s?(AM|PM)/, "")}
                     </p>
-                    <p className="text-xs font-semibold text-[#96764d]">
+                    <p className="text-xs font-semibold text-[#687d98]">
                       {currentTime
                         .toLocaleTimeString("en-US", {
                           timeZone: selectedTimezone,
@@ -2095,7 +2182,7 @@ const App = () => {
                 {/* Countdown */}
                 {nextPrayer && (
                   <div className="mt-4 rounded-xl border border-[#c5a45e]/50 bg-[#e9dfce] px-3 py-3 text-center">
-                    <p className="text-[10px] font-semibold tracking-[0.25em] text-[#96764d]">
+                    <p className="text-[10px] font-semibold tracking-[0.25em] text-[#687d98]">
                       TIME REMAINING
                     </p>
                     <p
@@ -2148,7 +2235,7 @@ const App = () => {
                 </div>
                 {/* Footer */}
                 <div className="mt-5 text-center">
-                  <p className="font-serif text-lg !text-emerald-700">
+                  <p className="font-serif text-lg !text-blue-700">
                     ﴾ إِنَّ الصَّلَاةَ كَانَتْ عَلَى الْمُؤْمِنِينَ كِتَابًا
                     مَوْقُوتًا ﴿
                   </p>
@@ -2232,7 +2319,7 @@ const App = () => {
                   return (
                     <div
                       key={prayer.name}
-                      className="group relative overflow-hidden rounded-t-[125px] rounded-b-2xl border-2 border-[#c5a45e] bg-[#174b3a] p-2 shadow-[0_7px_22px_rgba(23,75,58,0.20)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_12px_28px_rgba(155,125,65,0.25)]"
+                      className="group relative overflow-hidden rounded-t-[125px] rounded-b-2xl border-2 border-[#c5a45e] bg-[#173d72] p-2 shadow-[0_7px_22px_rgba(13,42,83,0.20)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_12px_28px_rgba(155,125,65,0.25)]"
                     >
                       <div
                         className={`relative min-h-[230px] sm:min-h-[275px] overflow-hidden rounded-t-[90px] sm:rounded-t-[115px] rounded-b-xl bg-gradient-to-b ${scene.sky}`}
@@ -2289,7 +2376,7 @@ const App = () => {
                         />
 
                         {/* Mosque silhouette */}
-                        <div className="absolute bottom-[15%] left-0 right-0 z-[2] flex items-end justify-center text-[#102f2b]">
+                        <div className="absolute bottom-[15%] left-0 right-0 z-[2] flex items-end justify-center text-[#102b57]">
                           <svg
                             viewBox="0 0 300 150"
                             xmlns="http://www.w3.org/2000/svg"
@@ -2304,8 +2391,8 @@ const App = () => {
                                 x2="0"
                                 y2="1"
                               >
-                                <stop offset="0%" stopColor="#24594b" />
-                                <stop offset="100%" stopColor="#102f2b" />
+                                <stop offset="0%" stopColor="#245ca3" />
+                                <stop offset="100%" stopColor="#102b57" />
                               </linearGradient>
 
                               <linearGradient
@@ -2417,7 +2504,7 @@ const App = () => {
                             {/* Main entrance arch */}
                             <path
                               d="M125 150V112C125 94 137 82 150 82C163 82 175 94 175 112V150Z"
-                              fill="#09251f"
+                              fill="#091a38"
                               stroke="#d8bd78"
                               strokeWidth="2"
                             />
@@ -2464,10 +2551,10 @@ const App = () => {
                         </div>
 
                         {/* Foreground landscape */}
-                        <div className="absolute bottom-0 h-[25%] w-full bg-gradient-to-t from-[#0b2923] via-[#174b3a] to-[#174b3a]/80" />
+                        <div className="absolute bottom-0 h-[25%] w-full bg-gradient-to-t from-[#091a38] via-[#173d72] to-[#173d72]/80" />
 
                         {/* Prayer information */}
-                        <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-[#09251f] via-[#12382e]/90 to-transparent px-3 pb-6 pt-12 text-center">
+                        <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-[#091a38] via-[#173d72]/90 to-transparent px-3 pb-6 pt-12 text-center">
                           <h3 className="font-serif text-2xl font-semibold tracking-wide text-[#fff4d7]">
                             {prayer.name}
                           </h3>
@@ -2496,7 +2583,7 @@ const App = () => {
 
               {/* Next Prayer Time - DESKTOP ONLY (mobile has its own countdown above) */}
               {nextPrayer && (
-                <div className="hidden md:block relative mb-8 mt-4 overflow-hidden rounded-[2rem] border border-[#c5a45e]/70 bg-gradient-to-br from-[#092f25] via-[#14513d] to-[#08291f] px-6 py-9 text-center text-[#fff7e5] shadow-[0_12px_35px_rgba(8,47,36,0.25)] sm:px-10">
+                <div className="hidden md:block relative mb-8 mt-4 overflow-hidden rounded-[2rem] border border-[#c5a45e]/70 bg-gradient-to-br from-[#102b57] via-[#1d4f91] to-[#0b2348] px-6 py-9 text-center text-[#fff7e5] shadow-[0_12px_35px_rgba(8,27,57,0.25)] sm:px-10">
                   {/* Decorative background details */}
                   <div className="pointer-events-none absolute -left-16 -top-16 h-48 w-48 rounded-full border border-[#d8bd7b]/15" />
                   <div className="pointer-events-none absolute -right-16 -bottom-16 h-56 w-56 rounded-full border border-[#d8bd7b]/15" />
@@ -2547,13 +2634,13 @@ const App = () => {
               )}
 
               {/* MONTHLY QAMARI CALENDAR - RESPONSIVE */}
-              <section className=" overflow-hidden rounded-2xl mt-4 border border-[#c5a45e]/70 bg-[#fffaf0] text-[#493a29] shadow-[0_8px_25px_rgba(23,75,58,0.12)]">
-                <div className="bg-gradient-to-r from-[#174b3a] to-[#23634b] px-4 py-2 text-center text-[#fff4d7]">
-                  <p className="text-[10px] font-semibold tracking-[0.28em] text-[#e3ca8d]">
-                    ISLAMIC LUNAR CALENDAR
+              <section className=" overflow-hidden rounded-2xl mt-4 border border-[#c5a45e]/70 bg-[#fffaf0] text-[#34445e] shadow-[0_8px_25px_rgba(13,42,83,0.14)]">
+                <div className="bg-gradient-to-r from-[#173d72] to-[#245ca3] px-4 py-2 text-center text-[#fff4d7]">
+                  <p className="text-[15px] font-semibold tracking-[0.28em] text-[#e3ca8d]">
+                  {qamariCalendar.year}  تقويم
                   </p>
-                  <h2 className="mt-1 font-serif text-2xl font-semibold">
-                    {qamariCalendar.month} {qamariCalendar.year}
+                  <h2 className="mt-1 font-serif text-xl font-semibold">
+                    {qamariCalendar.month} 
                   </h2>
                 </div>
                 <div className="p-2 sm:p-4">
@@ -2562,7 +2649,7 @@ const App = () => {
                       (day) => (
                         <div
                           key={day}
-                          className="py-2 text-[10px] font-bold uppercase tracking-wide text-[#96764d] sm:text-xs"
+                          className="py-2 text-[10px] font-bold uppercase tracking-wide text-[#687d98] sm:text-xs"
                         >
                           {day}
                         </div>
@@ -2578,21 +2665,21 @@ const App = () => {
                     {qamariCalendar.days.map((day) => (
                       <div
                         key={day.hijriDay}
-                        className={`flex min-h-[66px] flex-col items-center justify-center rounded-lg border px-0.5 py-1 sm:min-h-[82px] sm:rounded-xl sm:py-2 ${day.isToday ? "border-[#b18b45] bg-[#174b3a] text-white shadow-md ring-2 ring-[#d8bd78]/60" : "border-[#eadfc9] bg-[#f8f2e6] text-[#493a29]"}`}
+                        className={`flex min-h-[66px] flex-col items-center justify-center rounded-lg border px-0.5 py-1 sm:min-h-[82px] sm:rounded-xl sm:py-2 ${day.isToday ? "border-[#b18b45] bg-[#173d72] text-white shadow-md ring-2 ring-[#d8bd78]/60" : "border-[#dce5f0] bg-[#edf3fb] text-[#34445e]"}`}
                         aria-current={day.isToday ? "date" : undefined}
                       >
                         <span
-                          className={`text-lg font-bold leading-tight tabular-nums sm:text-2xl ${day.isToday ? "text-[#fff1c9]" : "text-[#174b3a]"}`}
+                          className={`text-lg font-bold leading-tight tabular-nums sm:text-2xl ${day.isToday ? "text-[#fff1c9]" : "text-[#173d72]"}`}
                         >
                           {day.hijriDay}
                         </span>
                         <span
-                          className={`mt-1 text-[9px] leading-tight sm:text-[11px] ${day.isToday ? "text-[#ead9ad]" : "text-[#94764d]"}`}
+                          className={`mt-1 text-[9px] leading-tight sm:text-[11px] ${day.isToday ? "text-[#ead9ad]" : "text-[#6b7e99]"}`}
                         >
                           {day.solarDay} {day.solarMonth}
                         </span>
                         <span
-                          className={`text-[9px] leading-tight sm:text-[11px] ${day.isToday ? "text-white/75" : "text-[#9b9589]"}`}
+                          className={`text-[9px] leading-tight sm:text-[11px] ${day.isToday ? "text-white/75" : "text-[#8290a5]"}`}
                         >
                           {day.gregorianMonth} {day.gregorianDay}
                         </span>
@@ -2604,15 +2691,15 @@ const App = () => {
                       </div>
                     ))}
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-[#e8dcc6] pt-3 text-[10px] text-[#8a7657] sm:text-xs">
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-[#d6e1ef] pt-3 text-[10px] text-[#8a7657] sm:text-xs">
                     <span>
-                      <strong className="text-[#174b3a]">Large:</strong> Qamari
+                      <strong className="text-[#173d72]">Large:</strong> Qamari
                     </span>
                     <span>
-                      <strong className="text-[#94764d]">Small:</strong> Shamsi
+                      <strong className="text-[#6b7e99]">Small:</strong> Shamsi
                     </span>
                     <span>
-                      <strong className="text-[#9b9589]">Small:</strong> Miladi
+                      <strong className="text-[#8290a5]">Small:</strong> Miladi
                     </span>
                   </div>
                 </div>
@@ -2625,16 +2712,16 @@ const App = () => {
           <>
             {/* Location and Settings */}
 
-            <section className="mb-6 mx-auto max-w-5xl rounded-2xl border border-[#e8d9b5] bg-[#fffdf8] p-4 shadow-[0_4px_18px_rgba(155,125,65,0.10)] sm:p-5">
+            <section className="mb-6 mx-auto max-w-5xl rounded-2xl border border-[#cbd9ec] bg-[#fffdf8] p-4 shadow-[0_4px_18px_rgba(155,125,65,0.10)] sm:p-5">
               {/* Section Heading */}
               <div className="mb-5 text-center">
                 <div className="mb-1 text-xs font-medium tracking-[0.25em] text-[#b18b45]">
                   ✧ GLOBAL ADHAN ✧
                 </div>
-                <h2 className="text-xl font-semibold tracking-wide text-[#174b3a]">
+                <h2 className="text-xl font-semibold tracking-wide text-[#173d72]">
                   Location & Settings
                 </h2>
-                <p className="mt-1 text-xs text-[#927d5c]">
+                <p className="mt-1 text-xs text-[#667995]">
                   Choose your location and prayer calculation method
                 </p>
                 <div className="mx-auto mt-3 h-px w-20 bg-gradient-to-r from-transparent via-[#c5a45e] to-transparent" />
@@ -2646,7 +2733,7 @@ const App = () => {
                 <div>
                   <label
                     htmlFor="calculationMethod"
-                    className="mb-1.5 block text-xs font-semibold tracking-wide text-[#685638]"
+                    className="mb-1.5 block text-xs font-semibold tracking-wide text-[#526985]"
                   >
                     Calculation Method
                   </label>
@@ -2655,7 +2742,7 @@ const App = () => {
                     id="calculationMethod"
                     value={calculationMethod}
                     onChange={handleCalculationMethodChange}
-                    className="w-full max-w-sm rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm text-[#34483c] shadow-sm outline-none transition focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
+                    className="w-full max-w-sm rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm text-[#334765] shadow-sm outline-none transition focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
                   >
                     <option value="2">ISNA (North America)</option>
                     <option value="1">
@@ -2671,7 +2758,7 @@ const App = () => {
                 <div>
                   <label
                     htmlFor="asrMethod"
-                    className="mb-1.5 block text-xs font-semibold tracking-wide text-[#685638]"
+                    className="mb-1.5 block text-xs font-semibold tracking-wide text-[#526985]"
                   >
                     Asr Calculation
                   </label>
@@ -2692,7 +2779,7 @@ const App = () => {
                         );
                       }
                     }}
-                    className="w-full max-w-sm rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm text-[#34483c] shadow-sm outline-none transition focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
+                    className="w-full max-w-sm rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm text-[#334765] shadow-sm outline-none transition focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
                   >
                     <option value="0">
                       Standard (Shafi'i, Maliki, Hanbali)
@@ -2703,7 +2790,7 @@ const App = () => {
 
                 {/* Location */}
                 <div className="md:col-span-2 border-t border-[#eee4d0] pt-4">
-                  <label className="mb-2 block text-xs font-semibold tracking-wide text-[#685638]">
+                  <label className="mb-2 block text-xs font-semibold tracking-wide text-[#526985]">
                     Your Location
                   </label>
 
@@ -2711,7 +2798,7 @@ const App = () => {
                     <button
                       type="button"
                       onClick={detectLocation}
-                      className="rounded-lg border border-[#a88a4b] bg-[#174b3a] px-4 py-2 text-xs font-semibold text-[#fffaf0] shadow-sm transition hover:bg-[#21634b] focus:outline-none focus:ring-2 focus:ring-[#d9c28d]"
+                      className="rounded-lg border border-[#a88a4b] bg-[#173d72] px-4 py-2 text-xs font-semibold text-[#fffaf0] shadow-sm transition hover:bg-[#245ca3] focus:outline-none focus:ring-2 focus:ring-[#d9c28d]"
                     >
                       ✧ Use My Current Location
                     </button>
@@ -2720,7 +2807,7 @@ const App = () => {
                       value={selectedLocation}
                       onChange={handleLocationChange}
                       disabled={loading}
-                      className="w-full rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm text-[#34483c] outline-none transition focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8] disabled:opacity-60 sm:max-w-xs"
+                      className="w-full rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm text-[#334765] outline-none transition focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8] disabled:opacity-60 sm:max-w-xs"
                     >
                       <option value="">Choose a saved city</option>
 
@@ -2737,7 +2824,7 @@ const App = () => {
                     <button
                       type="button"
                       onClick={() => setShowSavedCities(!showSavedCities)}
-                      className="flex items-center justify-between rounded-lg border border-[#e5d7b8] bg-[#fbf7ed] px-3 py-2 text-xs font-semibold text-[#705b34] transition hover:bg-[#f5ecd9]"
+                      className="flex items-center justify-between rounded-lg border border-[#d6e1ef] bg-[#f1f5fb] px-3 py-2 text-xs font-semibold text-[#526985] transition hover:bg-[#f5ecd9]"
                     >
                       <span>Manage Saved Cities ({locations.length})</span>
                       <span className="ml-5 text-[#b18b45]">
@@ -2750,13 +2837,13 @@ const App = () => {
                         {locations.map((location) => (
                           <div
                             key={location._id}
-                            className="flex items-center justify-between rounded-lg border border-[#eadfc9] bg-white px-3 py-2"
+                            className="flex items-center justify-between rounded-lg border border-[#dce5f0] bg-white px-3 py-2"
                           >
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-medium text-[#315342]">
+                              <p className="truncate text-sm font-medium text-[#294a75]">
                                 {location.city}
                               </p>
-                              <p className="text-xs text-[#96856a]">
+                              <p className="text-xs text-[#71819a]">
                                 {location.country}
                               </p>
                             </div>
@@ -2778,7 +2865,7 @@ const App = () => {
                         ))}
 
                         {locations.length === 0 && (
-                          <p className="rounded-lg bg-[#fbf7ed] p-3 text-xs text-[#927d5c]">
+                          <p className="rounded-lg bg-[#f1f5fb] p-3 text-xs text-[#667995]">
                             No saved cities yet.
                           </p>
                         )}
@@ -2790,9 +2877,9 @@ const App = () => {
                   {showLocationForm && (
                     <form
                       onSubmit={handleAddLocation}
-                      className="mt-3 rounded-xl border border-[#e8d9b5] bg-[#fffdf8] p-3"
+                      className="mt-3 rounded-xl border border-[#cbd9ec] bg-[#fffdf8] p-3"
                     >
-                      <h3 className="mb-3 text-sm font-semibold text-[#315342]">
+                      <h3 className="mb-3 text-sm font-semibold text-[#294a75]">
                         Add New City
                       </h3>
 
@@ -2808,7 +2895,7 @@ const App = () => {
                             })
                           }
                           required
-                          className="w-full rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
+                          className="w-full rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
                         />
 
                         <input
@@ -2822,7 +2909,7 @@ const App = () => {
                             })
                           }
                           required
-                          className="w-full rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
+                          className="w-full rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
                         />
 
                         <input
@@ -2837,7 +2924,7 @@ const App = () => {
                             })
                           }
                           required
-                          className="w-full rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
+                          className="w-full rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
                         />
 
                         <input
@@ -2852,7 +2939,7 @@ const App = () => {
                             })
                           }
                           required
-                          className="w-full rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
+                          className="w-full rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8]"
                         />
 
                         <input
@@ -2866,13 +2953,13 @@ const App = () => {
                             })
                           }
                           required
-                          className="w-full rounded-lg border border-[#dfd0ad] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8] sm:col-span-2"
+                          className="w-full rounded-lg border border-[#d2ddec] bg-white px-3 py-2 text-sm outline-none focus:border-[#b89550] focus:ring-2 focus:ring-[#eadbb8] sm:col-span-2"
                         />
                       </div>
 
                       <button
                         type="submit"
-                        className="mt-3 rounded-lg border border-[#a88a4b] bg-[#174b3a] px-4 py-2 text-xs font-semibold text-[#fffaf0] shadow-sm transition hover:bg-[#21634b]"
+                        className="mt-3 rounded-lg border border-[#a88a4b] bg-[#173d72] px-4 py-2 text-xs font-semibold text-[#fffaf0] shadow-sm transition hover:bg-[#245ca3]"
                       >
                         Save City
                       </button>
@@ -2891,8 +2978,8 @@ const App = () => {
               {/* Current Selection */}
               {currentCity && (
                 <div className="mt-3 rounded-lg border border-[#d9e8dc] bg-[#f2f8f1] px-3 py-2 flex justify-center text-center">
-                  <p className="flex items-center gap-1.5 text-xs text-[#315342]">
-                    <MapPin size={16} className="text-emerald-500" />
+                  <p className="flex items-center gap-1.5 text-xs text-[#294a75]">
+                    <MapPin size={16} className="text-blue-500" />
                     <span className="font-semibold">{currentCity}</span>
                   </p>
                 </div>
@@ -2900,9 +2987,9 @@ const App = () => {
             </section>
 
             {/* CITY & ADHAN CONTROL CENTER */}
-            <section className="mx-auto mt-6 max-w-5xl overflow-hidden rounded-[2rem] border border-[#d8c28b] bg-gradient-to-br from-[#fffdf7] via-[#fbf7ed] to-[#f4eddd] shadow-[0_12px_35px_rgba(23,75,58,0.12)]">
+            <section className="mx-auto mt-6 max-w-5xl overflow-hidden rounded-[2rem] border border-[#d8c28b] bg-gradient-to-br from-[#fffdf7] via-[#f1f5fb] to-[#eaf1fa] shadow-[0_12px_35px_rgba(13,42,83,0.14)]">
               {/* Elegant Header */}
-              <div className="relative overflow-hidden bg-gradient-to-r from-[#0b3025] via-[#174b3a] to-[#0b3025] px-5 py-7 text-center sm:px-8">
+              <div className="relative overflow-hidden bg-gradient-to-r from-[#102b57] via-[#173d72] to-[#102b57] px-5 py-7 text-center sm:px-8">
                 <div className="pointer-events-none absolute -left-12 -top-16 h-40 w-40 rounded-full border border-[#d8bd78]/20" />
                 <div className="pointer-events-none absolute -bottom-20 -right-10 h-48 w-48 rounded-full border border-[#d8bd78]/20" />
 
@@ -2927,15 +3014,15 @@ const App = () => {
                 {/* CITY SEARCH */}
                 <div>
                   <div className="mb-3 flex items-center gap-2">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#d8bd78]/60 bg-[#f3ead5] text-lg text-[#174b3a]">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#d8bd78]/60 bg-[#e8eff9] text-lg text-[#173d72]">
                       <icon name="map-pin" size="lg" />
                     </span>
 
                     <div>
-                      <h3 className="font-serif text-lg font-semibold text-[#174b3a]">
+                      <h3 className="font-serif text-lg font-semibold text-[#173d72]">
                         Add a New City
                       </h3>
-                      <p className="text-xs text-[#927d5c]">
+                      <p className="text-xs text-[#667995]">
                         Find and save another prayer location
                       </p>
                     </div>
@@ -2947,14 +3034,14 @@ const App = () => {
                       placeholder="Enter city name (e.g. Kabul)"
                       value={citySearch}
                       onChange={(event) => setCitySearch(event.target.value)}
-                      className="min-w-0 flex-1 rounded-xl border border-[#dfd2b5] bg-white/80 px-3 py-2.5 text-sm text-[#174b3a] outline-none transition placeholder:text-[#a99b7e] focus:border-[#a98a4e] focus:ring-2 focus:ring-[#c5a45e]/20"
+                      className="min-w-0 flex-1 rounded-xl border border-[#d2ddec] bg-white/80 px-3 py-2.5 text-sm text-[#173d72] outline-none transition placeholder:text-[#8494aa] focus:border-[#a98a4e] focus:ring-2 focus:ring-[#c5a45e]/20"
                     />
 
                     <button
                       type="button"
                       onClick={searchCities}
                       disabled={searchingCities}
-                      className="shrink-0 rounded-xl bg-gradient-to-r from-[#174b3a] to-[#23644b] px-4 py-2.5 text-sm font-semibold text-[#fff4d7] shadow-sm transition hover:brightness-110 disabled:opacity-50"
+                      className="shrink-0 rounded-xl bg-gradient-to-r from-[#173d72] to-[#245ca3] px-4 py-2.5 text-sm font-semibold text-[#fff4d7] shadow-sm transition hover:brightness-110 disabled:opacity-50"
                     >
                       {searchingCities ? "Searching..." : "Search"}
                     </button>
@@ -2966,14 +3053,14 @@ const App = () => {
                       {searchResults.map((city, index) => (
                         <div
                           key={`${city.id}-${index}`}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-[#e6d9bc] bg-white/80 p-3"
+                          className="flex items-center justify-between gap-3 rounded-xl border border-[#d6e1ef] bg-white/80 p-3"
                         >
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-[#174b3a]">
+                            <p className="truncate text-sm font-semibold text-[#173d72]">
                               {city.name}
                             </p>
 
-                            <p className="text-xs text-[#927d5c]">
+                            <p className="text-xs text-[#667995]">
                               {[city.admin1, city.country]
                                 .filter(Boolean)
                                 .join(", ")}
@@ -2983,7 +3070,7 @@ const App = () => {
                           <button
                             type="button"
                             onClick={() => handleSaveCity(city)}
-                            className="shrink-0 rounded-lg bg-[#174b3a] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#23644b]"
+                            className="shrink-0 rounded-lg bg-[#173d72] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#245ca3]"
                           >
                             Save City
                           </button>
@@ -2995,23 +3082,23 @@ const App = () => {
 
                 {/* GOLD DIVIDER */}
                 <div className="flex items-center gap-3">
-                  <div className="h-px flex-1 bg-[#dfd2b5]" />
+                  <div className="h-px flex-1 bg-[#d2ddec]" />
                   <span className="text-sm text-[#b18b45]">✧ ۞ ✧</span>
-                  <div className="h-px flex-1 bg-[#dfd2b5]" />
+                  <div className="h-px flex-1 bg-[#d2ddec]" />
                 </div>
 
                 {/* ADHAN SETTINGS */}
                 <div>
                   <div className="mb-4 flex items-center gap-2">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#d8bd78]/60 bg-[#f3ead5] text-[#174b3a]">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#d8bd78]/60 bg-[#e8eff9] text-[#173d72]">
                       <icon name="volume-2" size="lg" />
                     </span>
 
                     <div>
-                      <h3 className="font-serif text-lg font-semibold text-[#174b3a]">
+                      <h3 className="font-serif text-lg font-semibold text-[#173d72]">
                         Adhan Preferences
                       </h3>
-                      <p className="text-xs text-[#927d5c]">
+                      <p className="text-xs text-[#667995]">
                         Choose your prayer call recordings
                       </p>
                     </div>
@@ -3019,13 +3106,13 @@ const App = () => {
 
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     {/* REGULAR ADHAN */}
-                    <div className="rounded-2xl border border-[#dfd2b5] bg-white/70 p-4 shadow-sm">
+                    <div className="rounded-2xl border border-[#d2ddec] bg-white/70 p-4 shadow-sm">
                       <div className="mb-3 flex items-center justify-between">
                         <div>
-                          <h4 className="font-serif text-base font-semibold text-[#174b3a]">
+                          <h4 className="font-serif text-base font-semibold text-[#173d72]">
                             Regular Adhan
                           </h4>
-                          <p className="text-[11px] text-[#927d5c]">
+                          <p className="text-[11px] text-[#667995]">
                             Daily prayer recording
                           </p>
                         </div>
@@ -3037,7 +3124,7 @@ const App = () => {
                         <select
                           value={regularAdhanSrc}
                           onChange={(e) => setRegularAdhanSrc(e.target.value)}
-                          className="min-w-0 flex-1 rounded-lg border border-[#dfd2b5] bg-[#faf8f1] p-2.5 text-xs text-[#174b3a] outline-none focus:border-[#a98a4e]"
+                          className="min-w-0 flex-1 rounded-lg border border-[#d2ddec] bg-[#f5f8fd] p-2.5 text-xs text-[#173d72] outline-none focus:border-[#a98a4e]"
                         >
                           {regularAdhanOptions.map((option) => (
                             <option key={option.id} value={option.src}>
@@ -3053,7 +3140,7 @@ const App = () => {
                           }
                           title="Manage Regular Adhan recordings"
                           aria-label="Manage Regular Adhan recordings"
-                          className="rounded-lg border border-[#dfd2b5] p-2.5 text-[#174b3a] transition hover:bg-[#f3ead5]"
+                          className="rounded-lg border border-[#d2ddec] p-2.5 text-[#173d72] transition hover:bg-[#e8eff9]"
                         >
                           <Settings size={18} strokeWidth={1.6} />
                         </button>
@@ -3061,22 +3148,22 @@ const App = () => {
 
                       {/* REGULAR RECORDING MANAGER */}
                       {showRegularAdhanManager && (
-                        <div className="mt-3 rounded-xl border border-[#e6d9bc] bg-[#faf8f1] p-3">
-                          <p className="mb-2 text-xs font-semibold text-[#174b3a]">
+                        <div className="mt-3 rounded-xl border border-[#d6e1ef] bg-[#f5f8fd] p-3">
+                          <p className="mb-2 text-xs font-semibold text-[#173d72]">
                             Manage Regular Recordings
                           </p>
 
                           {regularAdhanOptions.length === 0 ? (
-                            <p className="text-xs text-[#927d5c]">
+                            <p className="text-xs text-[#667995]">
                               No recordings available.
                             </p>
                           ) : (
                             regularAdhanOptions.map((option) => (
                               <div
                                 key={option.id}
-                                className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[#e6d9bc] bg-white p-2"
+                                className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[#d6e1ef] bg-white p-2"
                               >
-                                <span className="truncate text-xs text-[#174b3a]">
+                                <span className="truncate text-xs text-[#173d72]">
                                   {option.name}
                                 </span>
 
@@ -3105,7 +3192,7 @@ const App = () => {
                           onClick={previewRegularAdhan}
                           title="Preview Regular Adhan"
                           aria-label="Preview Regular Adhan"
-                          className="flex items-center gap-2 rounded-lg bg-[#174b3a] px-3 py-2 text-xs font-medium text-white transition hover:bg-[#23644b]"
+                          className="flex items-center gap-2 rounded-lg bg-[#173d72] px-3 py-2 text-xs font-medium text-white transition hover:bg-[#245ca3]"
                         >
                           <Play
                             size={16}
@@ -3120,7 +3207,7 @@ const App = () => {
                           onClick={() => stopAdhan(adhanAudioRef)}
                           title="Stop Regular Adhan"
                           aria-label="Stop Regular Adhan"
-                          className="rounded-lg border border-[#dfd2b5] p-2 text-[#174b3a] transition hover:bg-[#f3ead5]"
+                          className="rounded-lg border border-[#d2ddec] p-2 text-[#173d72] transition hover:bg-[#e8eff9]"
                         >
                           <Square
                             size={16}
@@ -3131,8 +3218,8 @@ const App = () => {
                       </div>
 
                       {/* REGULAR UPLOAD */}
-                      <div className="mt-4 border-t border-[#e9dfca] pt-3">
-                        <label className="mb-2 block text-xs font-semibold text-[#174b3a]">
+                      <div className="mt-4 border-t border-[#d6e1ef] pt-3">
+                        <label className="mb-2 block text-xs font-semibold text-[#173d72]">
                           Upload Regular Adhan (MP3)
                         </label>
 
@@ -3140,19 +3227,19 @@ const App = () => {
                           type="file"
                           accept="audio/mpeg,.mp3"
                           onChange={handleRegularAdhanUpload}
-                          className="w-full min-w-0 rounded-lg border border-[#dfd2b5] bg-[#faf8f1] p-2 text-xs text-[#927d5c] file:mr-2 file:rounded-md file:border-0 file:bg-[#174b3a] file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-white"
+                          className="w-full min-w-0 rounded-lg border border-[#d2ddec] bg-[#f5f8fd] p-2 text-xs text-[#667995] file:mr-2 file:rounded-md file:border-0 file:bg-[#173d72] file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-white"
                         />
                       </div>
                     </div>
 
                     {/* FAJR ADHAN */}
-                    <div className="rounded-2xl border border-[#dfd2b5] bg-white/70 p-4 shadow-sm">
+                    <div className="rounded-2xl border border-[#d2ddec] bg-white/70 p-4 shadow-sm">
                       <div className="mb-3 flex items-center justify-between">
                         <div>
-                          <h4 className="font-serif text-base font-semibold text-[#174b3a]">
+                          <h4 className="font-serif text-base font-semibold text-[#173d72]">
                             Fajr Adhan
                           </h4>
-                          <p className="text-[11px] text-[#927d5c]">
+                          <p className="text-[11px] text-[#667995]">
                             Special dawn recording
                           </p>
                         </div>
@@ -3164,7 +3251,7 @@ const App = () => {
                         <select
                           value={fajrAdhanSrc}
                           onChange={(e) => setFajrAdhanSrc(e.target.value)}
-                          className="min-w-0 flex-1 rounded-lg border border-[#dfd2b5] bg-[#faf8f1] p-2.5 text-xs text-[#174b3a] outline-none focus:border-[#a98a4e]"
+                          className="min-w-0 flex-1 rounded-lg border border-[#d2ddec] bg-[#f5f8fd] p-2.5 text-xs text-[#173d72] outline-none focus:border-[#a98a4e]"
                         >
                           {fajrAdhanOptions.map((option) => (
                             <option key={option.id} value={option.src}>
@@ -3180,7 +3267,7 @@ const App = () => {
                           }
                           title="Manage Fajr Adhan recordings"
                           aria-label="Manage Fajr Adhan recordings"
-                          className="rounded-lg border border-[#dfd2b5] p-2.5 text-[#174b3a] transition hover:bg-[#f3ead5]"
+                          className="rounded-lg border border-[#d2ddec] p-2.5 text-[#173d72] transition hover:bg-[#e8eff9]"
                         >
                           <Settings size={18} strokeWidth={1.6} />
                         </button>
@@ -3188,22 +3275,22 @@ const App = () => {
 
                       {/* FAJR RECORDING MANAGER */}
                       {showFajrAdhanManager && (
-                        <div className="mt-3 rounded-xl border border-[#e6d9bc] bg-[#faf8f1] p-3">
-                          <p className="mb-2 text-xs font-semibold text-[#174b3a]">
+                        <div className="mt-3 rounded-xl border border-[#d6e1ef] bg-[#f5f8fd] p-3">
+                          <p className="mb-2 text-xs font-semibold text-[#173d72]">
                             Manage Fajr Recordings
                           </p>
 
                           {fajrAdhanOptions.length === 0 ? (
-                            <p className="text-xs text-[#927d5c]">
+                            <p className="text-xs text-[#667995]">
                               No recordings available.
                             </p>
                           ) : (
                             fajrAdhanOptions.map((option) => (
                               <div
                                 key={option.id}
-                                className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[#e6d9bc] bg-white p-2"
+                                className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[#d6e1ef] bg-white p-2"
                               >
-                                <span className="truncate text-xs text-[#174b3a]">
+                                <span className="truncate text-xs text-[#173d72]">
                                   {option.name}
                                 </span>
 
@@ -3232,7 +3319,7 @@ const App = () => {
                           onClick={previewFajrAdhan}
                           title="Preview Fajr Adhan"
                           aria-label="Preview Fajr Adhan"
-                          className="flex items-center gap-2 rounded-lg bg-[#174b3a] px-3 py-2 text-xs font-medium text-white transition hover:bg-[#23644b]"
+                          className="flex items-center gap-2 rounded-lg bg-[#173d72] px-3 py-2 text-xs font-medium text-white transition hover:bg-[#245ca3]"
                         >
                           <Play
                             size={16}
@@ -3247,7 +3334,7 @@ const App = () => {
                           onClick={() => stopAdhan(fajrAdhanAudioRef)}
                           title="Stop Fajr Adhan"
                           aria-label="Stop Fajr Adhan"
-                          className="rounded-lg border border-[#dfd2b5] p-2 text-[#174b3a] transition hover:bg-[#f3ead5]"
+                          className="rounded-lg border border-[#d2ddec] p-2 text-[#173d72] transition hover:bg-[#e8eff9]"
                         >
                           <Square
                             size={16}
@@ -3258,8 +3345,8 @@ const App = () => {
                       </div>
 
                       {/* FAJR UPLOAD */}
-                      <div className="mt-4 border-t border-[#e9dfca] pt-3">
-                        <label className="mb-2 block text-xs font-semibold text-[#174b3a]">
+                      <div className="mt-4 border-t border-[#d6e1ef] pt-3">
+                        <label className="mb-2 block text-xs font-semibold text-[#173d72]">
                           Upload Fajr Adhan (MP3)
                         </label>
 
@@ -3267,7 +3354,7 @@ const App = () => {
                           type="file"
                           accept="audio/mpeg,.mp3"
                           onChange={handleFajrAdhanUpload}
-                          className="w-full min-w-0 rounded-lg border border-[#dfd2b5] bg-[#faf8f1] p-2 text-xs text-[#927d5c] file:mr-2 file:rounded-md file:border-0 file:bg-[#174b3a] file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-white"
+                          className="w-full min-w-0 rounded-lg border border-[#d2ddec] bg-[#f5f8fd] p-2 text-xs text-[#667995] file:mr-2 file:rounded-md file:border-0 file:bg-[#173d72] file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-white"
                         />
                       </div>
                     </div>
@@ -3275,33 +3362,33 @@ const App = () => {
                 </div>
 
                 {/* ENABLE / DISABLE SETTINGS */}
-                <div className="rounded-2xl border border-[#dfd2b5] bg-[#f7f1e5] p-4">
+                <div className="rounded-2xl border border-[#d2ddec] bg-[#edf3fb] p-4">
                   <div className="mb-3 flex items-center gap-2">
                     <Settings size={17} className="text-[#a98a4e]" />
-                    <h4 className="font-serif text-sm font-semibold text-[#174b3a]">
+                    <h4 className="font-serif text-sm font-semibold text-[#173d72]">
                       Prayer Alert Controls
                     </h4>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#e5d8bb] bg-white/80 p-3 text-sm text-[#174b3a] transition hover:border-[#c5a45e]">
+                    <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#d6e1ef] bg-white/80 p-3 text-sm text-[#173d72] transition hover:border-[#c5a45e]">
                       <input
                         type="checkbox"
                         checked={regularAdhanEnabled}
                         onChange={(e) =>
                           setRegularAdhanEnabled(e.target.checked)
                         }
-                        className="h-4 w-4 accent-emerald-700"
+                        className="h-4 w-4 accent-blue-700"
                       />
                       <span className="font-medium">Enable Regular Adhan</span>
                     </label>
 
-                    <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#e5d8bb] bg-white/80 p-3 text-sm text-[#174b3a] transition hover:border-[#c5a45e]">
+                    <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#d6e1ef] bg-white/80 p-3 text-sm text-[#173d72] transition hover:border-[#c5a45e]">
                       <input
                         type="checkbox"
                         checked={fajrAdhanEnabled}
                         onChange={(e) => setFajrAdhanEnabled(e.target.checked)}
-                        className="h-4 w-4 accent-emerald-700"
+                        className="h-4 w-4 accent-blue-700"
                       />
                       <span className="font-medium">Enable Fajr Adhan</span>
                     </label>
@@ -3323,7 +3410,7 @@ const App = () => {
           <div className="relative mx-auto my-6 w-full max-w-5xl">
             <button
               onClick={() => setActiveSection("")}
-              className="absolute right-3 top-3 z-50 flex h-9 w-9 items-center justify-center rounded-full border border-[#c5a45e] bg-[#174b3a] text-xl text-[#fff4d7] shadow-lg hover:bg-[#236b4e]"
+              className="absolute right-3 top-3 z-50 flex h-9 w-9 items-center justify-center rounded-full border border-[#c5a45e] bg-[#173d72] text-xl text-[#fff4d7] shadow-lg hover:bg-[#245ca3]"
               aria-label="Close Duas"
             >
               ×
@@ -3339,7 +3426,7 @@ const App = () => {
           <div className="relative mx-auto my-6 w-full max-w-5xl">
             <button
               onClick={() => setActiveSection("")}
-              className="absolute right-3 top-3 z-50 flex h-9 w-9 items-center justify-center rounded-full border border-[#c5a45e] bg-[#174b3a] text-xl text-[#fff4d7] shadow-lg hover:bg-[#236b4e]"
+              className="absolute right-3 top-3 z-50 flex h-9 w-9 items-center justify-center rounded-full border border-[#c5a45e] bg-[#173d72] text-xl text-[#fff4d7] shadow-lg hover:bg-[#245ca3]"
               aria-label="Close Islamic Library"
             >
               ×
@@ -3357,7 +3444,7 @@ const App = () => {
           href="https://www.yadgar.net"
           target="_blank"
           rel="noopener noreferrer"
-          className="mt-1 inline-block font-semibold text-[#174b3a] underline decoration-[#c5a45e] underline-offset-4 transition hover:text-[#b18b45]"
+          className="mt-1 inline-block font-semibold text-[#173d72] underline decoration-[#c5a45e] underline-offset-4 transition hover:text-[#b18b45]"
         >
           www.yadgar.net
         </a>
