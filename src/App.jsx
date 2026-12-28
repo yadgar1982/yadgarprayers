@@ -498,9 +498,11 @@ const App = () => {
   const [showPreAdhanScreen, setShowPreAdhanScreen] = useState(false);
   const preAdhanTriggeredKey = useRef("");
 
-  // check prayer alerts
+  // Check prayer alerts using a short grace window rather than requiring
+  // the browser clock to land on the exact prayer minute.
   const checkPrayerAlerts = () => {
-    if (!prayerTimes) return;
+    if (!prayerTimes || !selectedTimezone) return;
+
     const timeParts = new Intl.DateTimeFormat("en-GB", {
       timeZone: selectedTimezone,
       hour: "2-digit",
@@ -511,39 +513,39 @@ const App = () => {
       hourCycle: "h23",
     }).formatToParts(currentTime);
 
-    const getPart = (type) =>
-      timeParts.find((part) => part.type === type)?.value;
-
-    const currentHour = getPart("hour");
-    const currentMinute = getPart("minute");
+    const getPart = (type) => timeParts.find((part) => part.type === type)?.value;
+    const currentHour = Number(getPart("hour"));
+    const currentMinute = Number(getPart("minute"));
     const currentDate = `${getPart("year")}-${getPart("month")}-${getPart("day")}`;
+    const currentMinuteOfDay = currentHour * 60 + currentMinute;
 
-    const prayers = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
+    ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"].forEach((prayerName) => {
+      const rawPrayerTime = prayerTimes[prayerName];
+      if (!rawPrayerTime) return;
 
-    prayers.forEach((prayerName) => {
-      const prayerTime = prayerTimes[prayerName];
+      const timeMatch = String(rawPrayerTime).trim().match(/^(\d{1,2}):(\d{2})/);
+      if (!timeMatch) {
+        console.warn(`Invalid ${prayerName} prayer time:`, rawPrayerTime);
+        return;
+      }
 
-      if (!prayerTime) return;
+      const prayerMinuteOfDay = Number(timeMatch[1]) * 60 + Number(timeMatch[2]);
+      const minutesSincePrayer = currentMinuteOfDay - prayerMinuteOfDay;
+      const alertKey = `${currentDate}-${prayerName}`;
 
-      // Extract only the hour and minute from the prayer time
-      const [prayerHour, prayerMinute] = prayerTime.split(" ")[0].split(":");
-
-      if (currentHour === prayerHour && currentMinute === prayerMinute) {
-        const alertKey = `${currentDate}-${prayerName}`;
-
-        if (lastAlertKey.current !== alertKey) {
-          sendPrayerNotification(prayerName);
-          playAdhan(prayerName);
-          lastAlertKey.current = alertKey;
-        }
+      // The 3-minute grace window catches delayed browser ticks or a brief
+      // background-tab pause, while the daily key prevents duplicate playback.
+      if (minutesSincePrayer >= 0 && minutesSincePrayer <= 3 && lastAlertKey.current !== alertKey) {
+        lastAlertKey.current = alertKey;
+        sendPrayerNotification(prayerName);
+        playAdhan(prayerName);
       }
     });
   };
 
-  // Check for prayer alerts whenever the clock updates
   useEffect(() => {
     checkPrayerAlerts();
-  }, [currentTime, prayerTimes, selectedTimezone, prayerAlertsEnabled]);
+  }, [currentTime, prayerTimes, selectedTimezone]);
 
   // Open the pre-Adhan screen one minute before Maghrib only
   useEffect(() => {
@@ -634,6 +636,72 @@ const App = () => {
   const [showRegularAdhanManager, setShowRegularAdhanManager] = useState(false);
 
   const [showFajrAdhanManager, setShowFajrAdhanManager] = useState(false);
+
+  // Per-prayer Adhan preferences (used by the mobile prayer timetable).
+  // Each prayer can be enabled/disabled and can use its own recording.
+  const [perPrayerAdhanSettings, setPerPrayerAdhanSettings] = useState(() => {
+    try {
+      const saved = localStorage.getItem("perPrayerAdhanSettings");
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "perPrayerAdhanSettings",
+        JSON.stringify(perPrayerAdhanSettings),
+      );
+    } catch (error) {
+      console.warn("Could not save per-prayer Adhan preferences:", error);
+    }
+  }, [perPrayerAdhanSettings]);
+
+  const updatePerPrayerAdhanSetting = (prayerName, updates) => {
+    setPerPrayerAdhanSettings((current) => ({
+      ...current,
+      [prayerName]: {
+        enabled: current[prayerName]?.enabled ?? true,
+        src: current[prayerName]?.src ?? "",
+        ...updates,
+      },
+    }));
+  };
+
+  // Browsers require a user gesture before they allow audible autoplay.
+  // The first interaction with the page primes the selected Adhan players.
+  const adhanAudioUnlockedRef = useRef(false);
+  useEffect(() => {
+    const unlockAdhanAudio = async () => {
+      if (adhanAudioUnlockedRef.current) return;
+      const players = [adhanAudioRef.current, fajrAdhanAudioRef.current].filter(Boolean);
+      if (!players.length) return;
+
+      try {
+        for (const player of players) {
+          if (!player.src) continue;
+          const previousMuted = player.muted;
+          player.muted = true;
+          await player.play();
+          player.pause();
+          player.currentTime = 0;
+          player.muted = previousMuted;
+        }
+        adhanAudioUnlockedRef.current = true;
+      } catch (error) {
+        console.warn("Adhan audio could not be unlocked yet. Use Preview once to allow playback.", error);
+      }
+    };
+
+    document.addEventListener("pointerdown", unlockAdhanAudio, { once: true, capture: true });
+    document.addEventListener("keydown", unlockAdhanAudio, { once: true, capture: true });
+    return () => {
+      document.removeEventListener("pointerdown", unlockAdhanAudio, true);
+      document.removeEventListener("keydown", unlockAdhanAudio, true);
+    };
+  }, [regularAdhanSrc, fajrAdhanSrc]);
   // Load Adhan recordings from MongoDB and AWS S3
   useEffect(() => {
     const loadAdhanRecordings = async () => {
@@ -1319,21 +1387,39 @@ const App = () => {
     }
   };
 
-  // Plays Fajr or regular Adhan based on the prayer
+  // Plays the recording selected specifically for this prayer.
   const playAdhan = (prayerName) => {
     const isFajr = prayerName === "Fajr";
+    const prayerSetting = perPrayerAdhanSettings[prayerName];
 
+    if (prayerSetting?.enabled === false) return;
     if (isFajr && !fajrAdhanEnabled) return;
     if (!isFajr && !regularAdhanEnabled) return;
 
     const audioRef = isFajr ? fajrAdhanAudioRef : adhanAudioRef;
+    const audio = audioRef.current;
+    const selectedSrc = prayerSetting?.src || (isFajr ? fajrAdhanSrc : regularAdhanSrc);
 
-    if (!audioRef.current) return;
+    if (!audio || !selectedSrc) {
+      console.error(`${prayerName} Adhan cannot play: no recording is selected or loaded.`);
+      return;
+    }
 
-    audioRef.current.currentTime = 0;
+    // Reuse the existing audio element, swapping its source for this prayer.
+    if (audio.src !== new URL(selectedSrc, window.location.href).href) {
+      audio.src = selectedSrc;
+      audio.load();
+    }
 
-    audioRef.current.play().catch((error) => {
-      console.error("Adhan playback failed:", error);
+    audio.currentTime = 0;
+    audio.play().then(() => {
+      console.info(`${prayerName} Adhan playback started.`);
+    }).catch((error) => {
+      console.error(`${prayerName} Adhan playback was blocked or failed:`, error);
+      setNotification({
+        message: `The ${prayerName} Adhan could not autoplay. Press Preview once to allow audio, then it can play automatically while the page is open.`,
+        type: "error",
+      });
     });
   };
 
@@ -2201,34 +2287,90 @@ const App = () => {
                   <span className="h-px flex-1 bg-[#c5a45e]/70" />
                 </div>
 
-                {/* Prayer times */}
-                <div className="space-y-0.5">
+                {/* Prayer times with mobile-only per-prayer Adhan controls */}
+                <div className="space-y-1">
                   {prayers.map((prayer) => {
                     const PrayerIcon = prayer.icon;
+                    const supportsAdhan = prayer.name !== "Sunrise";
+                    const isFajrPrayer = prayer.name === "Fajr";
+                    const availableRecordings = isFajrPrayer
+                      ? fajrAdhanOptions
+                      : regularAdhanOptions;
+                    const prayerSetting = perPrayerAdhanSettings[prayer.name] || {};
+                    const defaultRecording = isFajrPrayer ? fajrAdhanSrc : regularAdhanSrc;
+                    const selectedRecording = prayerSetting.src || defaultRecording;
+                    const prayerEnabled = prayerSetting.enabled !== false;
 
                     return (
                       <div
                         key={prayer.name}
-                        className={`flex items-center justify-between rounded-lg px-3 py-2.5 ${
+                        className={`rounded-lg px-3 py-2 ${
                           currentPrayer?.name === prayer.name
                             ? "border border-[#c5a45e]/60 bg-[#e8dcc5]"
                             : "border-b border-[#c5a45e]/20"
                         }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <PrayerIcon className="h-5 w-5 text-[#b58a43]" />
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <PrayerIcon className="h-5 w-5 shrink-0 text-[#b58a43]" />
+                            <span className="font-serif text-base font-medium text-[#795738]">
+                              {prayer.name}
+                            </span>
+                          </div>
 
-                          <span className="font-serif text-base font-medium text-[#795738]">
-                            {prayer.name}
+                          <span
+                            className="text-lg font-bold tabular-nums tracking-wider text-[#49301e]"
+                            style={{ fontFamily: "'Orbitron', sans-serif" }}
+                          >
+                            {formatTime(prayer.time)}
                           </span>
                         </div>
 
-                        <span
-                          className="text-lg font-bold tabular-nums tracking-wider text-[#49301e]"
-                          style={{ fontFamily: "'Orbitron', sans-serif" }}
-                        >
-                          {formatTime(prayer.time)}
-                        </span>
+                        {supportsAdhan && (
+                          <div className="mt-2 flex items-center gap-2 border-t border-[#c5a45e]/20 pt-2">
+                            <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#795738]">
+                              <input
+                                type="checkbox"
+                                checked={prayerEnabled}
+                                onChange={(event) =>
+                                  updatePerPrayerAdhanSetting(prayer.name, {
+                                    enabled: event.target.checked,
+                                  })
+                                }
+                                className="h-3.5 w-3.5 accent-[#174b3a]"
+                                aria-label={`Enable Adhan for ${prayer.name}`}
+                              />
+                              Adhan
+                            </label>
+
+                            <select
+                              value={selectedRecording}
+                              onChange={(event) =>
+                                updatePerPrayerAdhanSetting(prayer.name, {
+                                  src: event.target.value,
+                                })
+                              }
+                              disabled={!prayerEnabled || availableRecordings.length === 0}
+                              aria-label={`Select Adhan recording for ${prayer.name}`}
+                              className="min-w-0 flex-1 rounded-md border border-[#c5a45e]/50 bg-[#fffdf7]/90 px-2 py-1.5 text-[11px] text-[#674b31] outline-none focus:border-[#a47c37] disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {availableRecordings.length === 0 ? (
+                                <option value="">No recordings available</option>
+                              ) : (
+                                <>
+                                  <option value={defaultRecording}>
+                                    {isFajrPrayer ? "Default Fajr Adhan" : "Default Adhan"}
+                                  </option>
+                                  {availableRecordings.map((option) => (
+                                    <option key={option.id} value={option.src}>
+                                      {option.name}
+                                    </option>
+                                  ))}
+                                </>
+                              )}
+                            </select>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

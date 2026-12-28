@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import "./quranStopStyles.css";
+import surahFrame from "/assets/bismillah.png";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -16,6 +17,7 @@ import {
   Pause,
   Square,
   Headphones,
+  Settings,
 } from "lucide-react";
 
 const API_BASE = (
@@ -78,6 +80,13 @@ export default function QuranReader({ onBack }) {
     }
   });
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [verseSearch, setVerseSearch] = useState("");
+  const [verseSurah, setVerseSurah] = useState(1);
+  const [verseNumber, setVerseNumber] = useState(1);
+  const [verseCount, setVerseCount] = useState(7);
+  const [verseSearchBusy, setVerseSearchBusy] = useState(false);
+  const [verseSearchMessage, setVerseSearchMessage] = useState("");
+  const [verseToFocus, setVerseToFocus] = useState("");
   const audioRef = useRef(null);
   const pendingRecitationStartRef = useRef(null);
   const [recitationPlaying, setRecitationPlaying] = useState(false);
@@ -311,6 +320,99 @@ export default function QuranReader({ onBack }) {
   const toArabicNumber = (value) =>
     String(value).replace(/\d/g, (digit) => "٠١٢٣٤٥٦٧٨٩"[Number(digit)]);
 
+  // Exact Ayah counts for each Surah, indexed by Surah number (1–114).
+  const SURAH_AYAH_COUNTS = [
+    7, 286, 200, 176, 120, 165, 206, 75, 129, 109,
+    123, 111, 43, 52, 99, 128, 111, 110, 98, 135,
+    112, 78, 118, 64, 77, 227, 93, 88, 69, 60,
+    34, 30, 73, 54, 45, 83, 182, 88, 75, 85,
+    54, 53, 89, 59, 37, 35, 38, 29, 18, 45,
+    60, 49, 62, 55, 78, 96, 29, 22, 24, 13,
+    14, 11, 11, 18, 12, 12, 30, 52, 52, 44,
+    28, 28, 20, 56, 40, 31, 50, 40, 46, 42,
+    29, 19, 36, 25, 22, 17, 19, 26, 30, 20,
+    15, 21, 11, 8, 8, 19, 5, 8, 8, 11,
+    11, 8, 3, 9, 5, 4, 7, 3, 6, 3,
+    5, 4, 5, 6
+  ];
+
+  // Update the Ayah dropdown to match the selected Surah exactly.
+  const handleVerseSurahChange = (value) => {
+    const surahNumber = Number(value);
+    setVerseSurah(surahNumber);
+    setVerseNumber(1);
+    setVerseCount(SURAH_AYAH_COUNTS[surahNumber - 1] || 7);
+    setVerseSearchMessage("");
+  };
+
+  // Find a verse using this app's own IndoPak page endpoint and page numbering.
+  const findVerse = async () => {
+    const surahNumber = Number(verseSurah);
+    const ayahNumber = Number(verseNumber);
+    if (surahNumber < 1 || surahNumber > 114 || ayahNumber < 1 || ayahNumber > verseCount) {
+      setVerseSearchMessage("Select a valid Surah and verse number.");
+      return;
+    }
+
+    const verseKey = `${surahNumber}:${ayahNumber}`;
+    setVerseSearchBusy(true);
+    setVerseSearchMessage("");
+
+    try {
+      const chapterResponse = await fetch(
+        `${API_BASE}/api/quran/chapters?chapter_number=${surahNumber}`,
+      );
+      if (!chapterResponse.ok) throw new Error("Could not find this Surah.");
+      const chapter = await chapterResponse.json();
+      const startPage = Number(chapter?.startPage);
+      if (!Number.isInteger(startPage) || startPage < 1 || startPage > TOTAL_PAGES) {
+        throw new Error("The Quran page range for this Surah is unavailable.");
+      }
+
+      let foundPage = null;
+      for (let pageNumber = startPage; pageNumber <= TOTAL_PAGES; pageNumber += 1) {
+        const response = await fetch(`${API_BASE}/api/quran/page/${pageNumber}`);
+        if (!response.ok) throw new Error(`Could not check Quran page ${pageNumber}.`);
+        const data = await response.json();
+        const verses = Array.isArray(data?.verses) ? data.verses : [];
+        if (verses.some((verse) => verse.verse_key === verseKey)) {
+          foundPage = pageNumber;
+          break;
+        }
+        const firstSurah = Number(verses[0]?.verse_key?.split(":")[0]);
+        if (firstSurah > surahNumber) break;
+      }
+
+      if (!foundPage) {
+        setVerseSearchMessage(`Verse ${verseKey} was not found in the page data.`);
+        return;
+      }
+
+      pendingSurahSelection.current = null;
+      setDisplayOnlySurah(null);
+      setSura(surahNumber);
+      setVerseToFocus(verseKey);
+      setControlsOpen(false);
+      setSurahListOpen(false);
+      setPage(foundPage);
+    } catch (error) {
+      setVerseSearchMessage(error.message || "Could not find this verse.");
+    } finally {
+      setVerseSearchBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!verseToFocus || loading || !pageData?.verses?.length) return;
+    const exists = pageData.verses.some((verse) => verse.verse_key === verseToFocus);
+    if (!exists) return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.querySelector(`[data-verse-key="${verseToFocus}"]`);
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [verseToFocus, pageData, loading]);
+
   // Select Sura
   const selectSura = (number) => {
     if (number < 1 || number > 114) return;
@@ -542,6 +644,22 @@ export default function QuranReader({ onBack }) {
     }
   };
 
+  // Start recitation from the verse the reader touches or clicks.
+  // The lookup uses the current Mushaf page's verse list, so it also works
+  // when a verse contains several individually rendered word spans.
+  const playVerseByKey = (verseKey) => {
+    if (!verseKey || !recitationVerses.length) return;
+
+    const verseIndex = recitationVerses.findIndex(
+      (verse) => verse.verse_key === verseKey,
+    );
+
+    if (verseIndex === -1) return;
+
+    pendingRecitationStartRef.current = null;
+    playRecitation(verseIndex);
+  };
+
   const stopRecitation = () => {
     pendingRecitationStartRef.current = null;
     if (audioRef.current) {
@@ -599,8 +717,15 @@ export default function QuranReader({ onBack }) {
   return (
     <main className="quran-reader-bg fixed inset-0 z-[9999] h-[100vh] h-[100dvh] w-full max-w-[100vw] min-w-0 overflow-hidden p-0 text-[#183d30]">
       <div className="relative flex h-full w-full min-w-0 flex-col overflow-hidden">
+        {controlsOpen && (
+          <div
+            className="pointer-events-auto absolute inset-0 z-20 bg-[#061a35]/75 backdrop-blur-[3px]"
+            onClick={() => { setControlsOpen(false); setSurahListOpen(false); }}
+            aria-hidden="true"
+          />
+        )}
         <header
-          className={`${controlsOpen ? "flex" : "hidden"} shrink-0 items-center justify-between gap-2 border-b border-[#e7dcc5] bg-[#fffdf7] px-3 py-2`}
+          className={`${controlsOpen ? "flex" : "hidden"} shrink-0 items-center justify-between gap-2 border-b border-[#e7dcc5] bg-[#fffdf7] px-3 py-0`}
         >
           <button
             onClick={onBack}
@@ -608,220 +733,85 @@ export default function QuranReader({ onBack }) {
           >
             <ArrowLeft size={17} /> Back to Library
           </button>
-          <span className="rounded-full border border-[#d8c9a9] bg-[#fffdf7] px-3 py-2 text-xs text-[#7b6845]">
-            Yadgar Quran
-          </span>
+        
         </header>
 
-        <section className="flex min-h-0 flex-1 w-full min-w-0 flex-col overflow-hidden border-0 bg-transparent shadow-none">
+        <section className="flex items-center min-h-0 flex-1 justify-center w-full min-w-0 flex-col overflow-hidden border-0 bg-transparent shadow-none ">
           <header
-            className={`${controlsOpen ? "block" : "hidden"} shrink-0 bg-gradient-to-br from-[#063b2e] via-[#174b3a] to-[#063b2e] px-3 py-2 text-center text-[#fff4d7]`}
+            className={`${controlsOpen ? "relative z-30 mx-auto flex w-[calc(100%-1rem)] max-w-3xl items-center justify-center rounded-t-xl bg-gradient-to-br from-[#063b2e] via-[#174b3a] to-[#063b2e] px-3 py-2 text-center text-[#fff4d7]" : "hidden"}`}
           >
-            <h1 className="mt-2 font-serif text-2xl font-bold sm:text-3xl">
-              القرآن الكريم
-            </h1>
+            <h2 className="font-serif text-lg font-bold tracking-wide sm:text-xl">القرآن الكريم</h2>
+            <button
+              type="button"
+              onClick={() => { setControlsOpen(false); setSurahListOpen(false); }}
+              className="absolute right-2 rounded-lg border border-white/30 px-2.5 py-1 text-[11px] font-semibold text-[#fff4d7] hover:bg-white/10 sm:right-3 sm:text-xs"
+              aria-label="Close Quran controls"
+            >Close</button>
           </header>
 
           <div
-            className={`${controlsOpen ? "block" : "hidden"} max-h-[38dvh] shrink-0 overflow-y-auto border-b border-[#e7dcc5] bg-[#fbf7ed] p-2`}
+            className={`${controlsOpen ? "relative z-30 mx-auto block w-[calc(100%-1rem)] max-w-3xl" : "hidden"} max-h-[min(62dvh,620px)] shrink-0 overflow-y-auto rounded-b-xl border-x border-b border-[#e7dcc5] bg-[#fbf7ed] p-2.5 shadow-2xl sm:p-4`}
           >
-            <button
-              type="button"
-              onClick={() => setSurahListOpen((open) => !open)}
-              aria-expanded={surahListOpen}
-              aria-label={
-                surahListOpen ? "Close Surah picker" : "Open Surah picker"
-              }
-              className="mb-3 flex w-full items-center gap-3 rounded-xl border border-[#d5c095] bg-[#fffdf7] px-3.5 py-3 text-left transition-colors hover:border-[#b99a55] hover:bg-[#fffaf0]"
+            <form
+              onSubmit={(event) => { event.preventDefault(); findVerse(); }}
+              className="mb-3 rounded-xl border border-[#d8c49a] bg-[#fffdf7] p-2.5 sm:p-3"
             >
-              {/* Decorative Surah number */}
-              <span className="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg border border-[#d8c49a] bg-[#f8f0df]">
-                <span className="text-[9px] tracking-widest text-[#9a8050]">
-                  SURAH
-                </span>
-                <span className="text-sm font-semibold tabular-nums text-[#174b3a]">
-                  {String(sura).padStart(3, "0")}
-                </span>
-              </span>
-
-              {/* Selected Surah */}
-              <span className="min-w-0 flex-1">
-                <span className="mb-1 block text-[10px] font-medium uppercase tracking-[0.15em] text-[#9a8050]">
-                  Currently reading
-                </span>
-
-                <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                  <span className="text-base font-semibold text-[#174b3a]">
-                    {names.find((item) => item.number === sura)?.english ||
-                      `Surah ${sura}`}
-                  </span>
-
-                  <span dir="rtl" className="font-serif text-lg text-[#8b6d36]">
-                    {names.find((item) => item.number === sura)?.arabic || ""}
-                  </span>
-                </span>
-              </span>
-
-              {/* Picker indicator */}
-              <span className="flex shrink-0 flex-col items-center gap-1">
-                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-[#e4d5b6] bg-white text-[#8b6d36] transition-colors group-hover:bg-[#f8f0df]">
-                  <ChevronLeft
-                    size={16}
-                    className={`transition-transform duration-200 ${
-                      surahListOpen ? "-rotate-90" : "rotate-180"
-                    }`}
-                  />
-                </span>
-                <span className="text-[10px] text-[#8b6d36]">
-                  {surahListOpen ? "Close" : "Browse"}
-                </span>
-              </span>
-            </button>
-
-            {surahListOpen && (
-              <div>
-                <div className="mb-2 flex items-center gap-2">
-                  {/* Surah / Juz tabs */}
-                  <div className="grid w-[42%] shrink-0 grid-cols-2 gap-1 rounded-xl border border-[#ded1b5] bg-white p-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPickerMode("surah");
-                        setSearch("");
-                      }}
-                      className={`rounded-lg px-2 py-2 text-sm font-semibold transition ${
-                        pickerMode === "surah"
-                          ? "bg-[#174b3a] text-white shadow-sm"
-                          : "text-[#7b6845] hover:bg-[#f5eedf]"
-                      }`}
-                    >
-                      Surah
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPickerMode("juz");
-                        setSearch("");
-                      }}
-                      className={`rounded-lg px-2 py-2 text-sm font-semibold transition ${
-                        pickerMode === "juz"
-                          ? "bg-[#174b3a] text-white shadow-sm"
-                          : "text-[#7b6845] hover:bg-[#f5eedf]"
-                      }`}
-                    >
-                      Juz
-                    </button>
-                  </div>
-
-                  {/* Search */}
-                  <div className="relative min-w-0 flex-1">
-                    <Search
-                      size={17}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-[#987638]"
-                    />
-                    <input
-                      value={search}
-                      S
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder={
-                        pickerMode === "surah"
-                          ? "Search Surah..."
-                          : "Search Juz..."
-                      }
-                      autoFocus
-                      className="min-h-11 w-full rounded-xl border border-[#ded1b5] bg-white pl-9 pr-2 text-sm outline-none focus:border-[#b99a55] focus:ring-4 focus:ring-[#c5a45e]/15"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-2 overflow-hidden rounded-xl border border-[#ded1b5] bg-white">
-                  <div className="flex items-center justify-between border-b border-[#eee4cf] px-3 py-2">
-                    <span className="text-xs font-semibold text-[#7b6845]">
-                      All 114 Surahs
-                    </span>
-                    <span className="text-[11px] text-[#987638]">
-                      {filtered.length} shown
-                    </span>
-                  </div>
-                  <div className="surah-picker-scroll max-h-[65vh] overflow-y-auto overscroll-contain touch-pan-y p-1">
-                    {pickerMode === "surah" &&
-                      filtered.map((item) => (
-                        <button
-                          key={item.number}
-                          onClick={() => {
-                            setSurahListOpen(false);
-                            setSearch("");
-                            selectSura(item.number);
-                          }}
-                          aria-current={
-                            item.number === sura ? "true" : undefined
-                          }
-                          className={`flex min-h-10 w-full items-center justify-between rounded-lg px-3 text-left text-sm transition ${
-                            item.number === sura
-                              ? "bg-[#174b3a] text-[#fff4d7]"
-                              : "text-[#3f4b3e] hover:bg-[#f5eedf]"
-                          }`}
-                        >
-                          <span>
-                            <span
-                              className={`mr-2 ${item.number === sura ? "text-[#e8c879]" : "text-[#987638]"}`}
-                            >
-                              {item.number}.
-                            </span>
-                            {item.english}
-                          </span>
-                          <span dir="rtl" className="font-serif text-base">
-                            {item.arabic}
-                          </span>
-                        </button>
-                      ))}
-
-                    {pickerMode === "juz" &&
-                      Array.from({ length: 30 }, (_, i) => i + 1)
-                        .filter((juz) => String(juz).includes(search.trim()))
-                        .map((juz) => (
-                          <button
-                            key={juz}
-                            type="button"
-                            onClick={() => selectJuz(juz)}
-                            className="w-full rounded-lg px-3 py-2 text-left text-sm text-[#174b3a] hover:bg-[#f5eedf]"
-                          >
-                            Juz {juz}
-                          </button>
-                        ))}
-
-                    {pickerMode === "surah" && !filtered.length && (
-                      <p className="p-3 text-sm text-[#8b7955]">
-                        No Surah found.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex min-h-11 items-center gap-1 rounded-xl border border-[#d8c9a9] bg-white px-2">
-                <button
-                  aria-label="Decrease Arabic font size"
-                  onClick={() => setFontSize((s) => Math.max(16, s - 2))}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-[#f5eedf]"
+              <label className="mb-2 block text-[10px] font-semibold uppercase tracking-[0.14em] text-[#927746] sm:text-xs">Find</label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[0.7fr_1.2fr_0.8fr_auto]">
+                <select
+                  aria-label="Select Juz"
+                  defaultValue=""
+                  onChange={(event) => {
+                    if (event.target.value) selectJuz(Number(event.target.value));
+                  }}
+                  className="h-10 w-full rounded-lg border border-[#ded1b5] bg-white px-3 text-sm text-[#174b3a] outline-none focus:border-[#b99a55] focus:ring-2 focus:ring-[#c5a45e]/20"
                 >
-                  <Minus size={15} />
-                </button>
-                <span className="min-w-8 text-center text-xs text-[#7b6845]">
-                  {fontSize}
-                </span>
-                <button
-                  aria-label="Increase Arabic font size"
-                  onClick={() => setFontSize((s) => Math.min(48, s + 2))}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-[#f5eedf]"
+                  <option value="">Juz</option>
+                  {Array.from({ length: 30 }, (_, index) => index + 1).map((number) => (
+                    <option key={number} value={number}>Juz {number}</option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Select Surah"
+                  value={verseSurah}
+                  onChange={(event) => handleVerseSurahChange(event.target.value)}
+                  className="h-10 w-full rounded-lg border border-[#ded1b5] bg-white px-3 text-sm text-[#174b3a] outline-none focus:border-[#b99a55] focus:ring-2 focus:ring-[#c5a45e]/20"
                 >
-                  <Plus size={15} />
+                  {names.map((item) => (
+                    <option key={item.number} value={item.number}>
+                      {item.number}. {item.english}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Select Ayah"
+                  value={verseNumber}
+                  onChange={(event) => {
+                    setVerseNumber(Number(event.target.value));
+                    setVerseSearchMessage("");
+                  }}
+                  className="h-10 w-full rounded-lg border border-[#ded1b5] bg-white px-3 text-sm text-[#174b3a] outline-none focus:border-[#b99a55] focus:ring-2 focus:ring-[#c5a45e]/20"
+                >
+                  {Array.from({ length: verseCount }, (_, index) => index + 1).map((number) => (
+                    <option key={number} value={number}>Ayah {number}</option>
+                  ))}
+                </select>
+
+                <button
+                  type="submit"
+                  disabled={verseSearchBusy}
+                  className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#174b3a] px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-[#103b2d] disabled:opacity-60 sm:text-sm"
+                >
+                  {verseSearchBusy ? <LoaderCircle size={14} className="animate-spin" /> : <Search size={14} />}
+                  Find
                 </button>
               </div>
-            </div>
+              {verseSearchMessage && <p role="status" className="mt-2 text-xs text-[#9b4d35]">{verseSearchMessage}</p>}
+            </form>
+
+         
           </div>
 
           <audio
@@ -830,8 +820,14 @@ export default function QuranReader({ onBack }) {
             className="hidden"
           />
 
-          <div className="quran-scroll-area min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pt-[112px] pb-[calc(env(safe-area-inset-bottom)+8px)] sm:pt-2">
-            <div className="mx-auto w-full max-w-3xl min-w-0 md:pt-15">
+          {/* Reserve real layout space for the floating toolbar so the Quran page
+              never starts underneath it on mobile or desktop. */}
+          <div aria-hidden="true" className="h-[84px] shrink-0 sm:h-[54px]" />
+
+          <div
+            className="quran-scroll-area min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pb-[calc(env(safe-area-inset-bottom)+8px)]"
+          >
+            <div className="mx-auto w-full min-w-0 max-w-3xl md:pt-15">
               {loading && (
                 <div className="flex min-h-48 flex-col items-center justify-center gap-3  text-[#8b7955]">
                   <LoaderCircle
@@ -864,7 +860,7 @@ export default function QuranReader({ onBack }) {
                   }}
                   className={`quran-page-content ${
                     pageTurnDirection ? `page-turn-${pageTurnDirection}` : ""
-                  } mx-auto w-full max-w-full min-w-0 overflow-y-auto overflow-x-hidden rounded-[12px] border-2 border-double border-[#c7a45b]/70 bg-[#fffdf7] px-4 py-3 sm:p-5`}
+                  } mx-auto block w-full min-w-0 max-w-3xl flex-none overflow-y-auto overflow-x-hidden rounded-[12px] border-2 border-double border-[#c7a45b]/70 bg-[#fffdf7] px-2.5 py-3 min-[390px]:px-3 sm:px-5 sm:py-5`}
                 >
                   <div
                     className="quran-mushaf-text w-full max-w-full min-w-0 space-y-0"
@@ -890,32 +886,87 @@ export default function QuranReader({ onBack }) {
                         return (
                           <Fragment key={key}>
                             {isSurahStart && (
-                              <>
-                                <div className="my-2 w-full clear-both border-y border-[#d9bd7a] py-2 text-center">
-                                  <span className="block font-serif text-xl font-bold text-[#174b3a]">
-                                    {surahName?.arabic || ""}
-                                  </span>
-                                  <span className="block text-xs text-[#8b7955]">
-                                    {surahName?.english || `Surah ${wordSurah}`}
-                                  </span>
+                              <div className="relative my-3 w-full clear-both">
+                                {/* Ornamental Surah frame */}
+                                <div className="relative w-full aspect-[2048/380]">
+                                  <img
+                                    src={surahFrame}
+                                    alt=""
+                                    className="absolute inset-0 h-full w-full
+          object-fill pointer-events-none select-none"
+                                  />
+
+                                  {/* Dynamic Arabic Surah name */}
+                                  <div
+                                    className="absolute inset-0 flex
+        items-center justify-center"
+                                  >
+                                    <span
+                                      dir="rtl"
+                                      lang="ar"
+                                      className="font-quran  text-center !font-bold mb-2
+    text-[#17365d] leading-relaxed
+    text-[clamp(15px,3vw,30px)]"
+                                    >
+                                      سُورَةُ {surahName?.arabic || ""}
+                                    </span>
+                                  </div>
                                 </div>
+
+                                {/* Bismillah underneath */}
                                 {wordSurah !== 1 && wordSurah !== 9 && (
                                   <div
-                                    dir="rtl"
-                                    className="mb-2 w-full clear-both text-center font-serif text-[#174b3a]"
-                                    style={{ fontSize: `${fontSize}px` }}
+                                    className="relative mt-2 mb-3 flex
+        items-center justify-center gap-3 px-2"
                                   >
-                                    بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+                                    {/* Left ornament */}
+                                    <span className="flex flex-1 items-center justify-end gap-1.5 max-w-20">
+                                      <span className="h-px flex-1 bg-gradient-to-r from-transparent via-[#b99a58] to-[#b99a58]" />
+                                      <span className="h-1.5 w-1.5 rotate-45 border border-[#b99a58] bg-[#f8f4e9]" />
+                                      <span className="h-1 w-1 rounded-full bg-[#b99a58]" />
+                                    </span>
+
+                                    <span
+                                      dir="rtl"
+                                      lang="ar"
+                                      className="bismillah-font whitespace-nowrap text-center text-[#174b3a] leading-relaxed"
+                                      style={{
+                                        fontSize: `clamp(17px, ${fontSize * 0.9}px, 30px)`,
+                                      }}
+                                    >
+                                      بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+                                    </span>
+
+                                    {/* Right ornament */}
+                                    <span className="flex flex-1 items-center justify-start gap-1.5 max-w-20">
+                                      <span className="h-1 w-1 rounded-full bg-[#b99a58]" />
+                                      <span className="h-1.5 w-1.5 rotate-45 border border-[#b99a58] bg-[#f8f4e9]" />
+                                      <span className="h-px flex-1 bg-gradient-to-l from-transparent via-[#b99a58] to-[#b99a58]" />
+                                    </span>
                                   </div>
                                 )}
-                              </>
+                              </div>
                             )}
 
                             {isAyahEnd ? (
                               <span
                                 aria-label={`Ayah ${word.verseNumber}${word.verseKey === activeRecitationVerseKey ? ", currently recited" : ""}`}
                                 title={`Ayah ${word.verseNumber}${word.verseKey === activeRecitationVerseKey ? " · Currently recited" : ""}`}
-                                className={`quran-ayah-stop mx-1 inline-flex align-middle ${word.verseKey === activeRecitationVerseKey ? "rounded-full bg-[#f4d98b] ring-2 ring-[#b98b35] ring-offset-2 ring-offset-[#fffdf7]" : ""}`}
+                                data-verse-key={word.verseKey}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  playVerseByKey(word.verseKey);
+                                }}
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter" || event.key === " ") {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    playVerseByKey(word.verseKey);
+                                  }
+                                }}
+                                className={`quran-ayah-stop mx-1 inline-flex align-middle cursor-pointer ${word.verseKey === activeRecitationVerseKey ? "rounded-full bg-[#f4d98b] ring-2 ring-[#b98b35] ring-offset-2 ring-offset-[#fffdf7]" : ""}`}
                               >
                                 <span className="quran-ayah-stop-number">
                                   {toArabicNumber(word.verseNumber)}
@@ -928,7 +979,21 @@ export default function QuranReader({ onBack }) {
                                     ? "true"
                                     : undefined
                                 }
-                                className={`inline rounded-sm transition-colors duration-300 ${word.verseKey === activeRecitationVerseKey ? "bg-[#fff0bd] text-[#583d12] shadow-[0_1px_5px_rgba(185,139,53,0.28)]" : ""}`}
+                                data-verse-key={word.verseKey}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  playVerseByKey(word.verseKey);
+                                }}
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter" || event.key === " ") {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    playVerseByKey(word.verseKey);
+                                  }
+                                }}
+                                className={`inline rounded-sm cursor-pointer transition-colors duration-300 ${word.verseKey === activeRecitationVerseKey ? "bg-[#fff0bd] text-[#583d12] shadow-[0_1px_5px_rgba(185,139,53,0.28)]" : verseToFocus === word.verseKey ? "rounded-md bg-[#f5d98c] text-[#4b3510] ring-2 ring-[#b98b35] ring-offset-2 ring-offset-[#fffdf7]" : ""}`}
                               >
                                 {(
                                   word.text_indopak_nastaleeq ||
@@ -1027,193 +1092,252 @@ export default function QuranReader({ onBack }) {
           © {new Date().getFullYear()} Yadgar Tech Production
         </footer>
 
-        <div className="pointer-events-none absolute left-1/2 top-3 z-[10000] flex w-[calc(100%-2rem)] max-w-3xl -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-xl border border-[#e8dcc4] bg-[#fffdf8]/95 p-1.5 shadow-[0_4px_14px_rgba(23,75,58,0.10)] backdrop-blur-sm">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back to Library"
-            title="Back to Library"
-            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] shadow-sm sm:hidden"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <select
-            aria-label="Choose Quran reciter"
-            title="Choose reciter"
-            value={selectedReciter}
-            onChange={(event) => {
-              stopRecitation();
-              setSelectedReciter(event.target.value);
-              setRecitationIndex(0);
-            }}
-            className="pointer-events-auto max-w-[104px] min-w-0 rounded-lg border border-[#ded1b5] bg-white px-2 py-2 text-[11px] text-[#5f5038] sm:max-w-[135px] sm:text-xs"
-          >
-            {reciters.map((reciter) => (
-              <option key={reciter.id} value={reciter.id}>
-                {reciter.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={page === 1 && recitationIndex === 0}
-            onClick={() => goToRecitationVerse(-1)}
-            aria-label="Previous recitation verse"
-            title="Previous verse"
-            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] disabled:opacity-35"
-          >
-            <ChevronLeft size={16} />
-          </button>
+        {/* Tool Bar */}
 
-          <button
-            type="button"
-            disabled={!recitationVerses.length || recitationLoading}
-            onClick={() =>
-              recitationPlaying
-                ? (audioRef.current?.pause(), setRecitationPlaying(false))
-                : playRecitation(recitationIndex)
-            }
-            aria-label={
-              recitationLoading
-                ? "Loading recitation"
-                : recitationPlaying
-                  ? "Pause recitation"
-                  : "Play recitation"
-            }
-            title={
-              recitationLoading
-                ? "Loading"
-                : recitationPlaying
-                  ? "Pause recitation"
-                  : "Play recitation"
-            }
-            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#b99a58] bg-[#174b3a] text-[#fff4d7] shadow-sm hover:bg-[#103b2d] disabled:opacity-40"
-          >
-            {recitationLoading ? (
-              <LoaderCircle size={15} className="animate-spin" />
-            ) : recitationPlaying ? (
-              <Pause size={15} />
-            ) : (
-              <Play size={15} />
-            )}
-          </button>
-          <button
-            type="button"
-            disabled={
-              page === TOTAL_PAGES &&
-              recitationIndex >= recitationVerses.length - 1
-            }
-            onClick={() => goToRecitationVerse(1)}
-            aria-label="Next recitation verse"
-            title="Next verse"
-            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] disabled:opacity-35"
-          >
-            <ChevronRight size={16} />
-          </button>
-          <button
-            type="button"
-            disabled={!recitationPlaying && !recitationLoading}
-            onClick={stopRecitation}
-            aria-label="Stop recitation"
-            title="Stop recitation"
-            className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-green-900 text-[#6e6049] disabled:opacity-40"
-          >
-            <div className="!bg-black border border-black h-3 w-3" />
-          </button>
-          <span
-            className="pointer-events-none hidden max-w-[72px] truncate text-[10px] text-[#8b7955] sm:inline"
-            title="Recitation verse progress"
-          >
-            {recitationStarted
-              ? `${recitationIndex + 1}/${recitationVerses.length}`
-              : "Recite"}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setControlsOpen(true);
-              setSurahListOpen(true);
-            }}
-            className="pointer-events-auto max-w-[100px] truncate rounded-lg border border-[#ded1b5] bg-white px-2 py-2 text-xs text-[#174b3a]"
-            title="Choose Surah"
-          >
-            {active?.english || `Surah ${sura}`}
-          </button>
-          <select
-            className="pointer-events-auto max-w-[110px] min-w-0 rounded-lg border border-[#ded1b5] bg-white px-2 py-2 text-xs"
-            value={translationLanguage}
-            onChange={(e) => {
-              const value = e.target.value;
-
-              setTranslationLanguage(value);
-
-              if (value === "") {
-                setShowDari(false);
-              } else {
-                setShowDari(true);
-              }
-            }}
-          >
-            <option value="">Quran only</option>
-
-            {TRANSLATION_OPTIONS.map((language) => (
-              <option key={language.id} value={language.id}>
-                {language.label}
-              </option>
-            ))}
-          </select>
-
-          {/* Bookmark */}
-          <button
-            type="button"
-            onClick={saveBookmark}
-            aria-label="Bookmark this Quran page"
-            aria-pressed={bookmarkActive}
-            title={
-              bookmarkActive ? "Bookmarked — click to remove" : "Save bookmark"
-            }
-            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-xl border border-transparent bg-transparent transition-colors hover:bg-[#f3eee3]"
-          >
-            {bookmarkActive ? (
-              <BookmarkCheck size={18} className="text-[#c7a45b]" />
-            ) : (
-              <Bookmark size={18} className="text-[#174b3a]" />
-            )}
-          </button>
-
-          {/* Resume saved bookmark */}
-          {bookmark && (
+        <div className="pointer-events-none absolute left-1/2 top-2 z-[10000] flex w-[calc(100%-0.5rem)] max-w-3xl -translate-x-1/2 flex-col items-center gap-1 rounded-xl border border-[#e8dcc4] bg-[#fffdf8]/95 p-1 shadow-[0_4px_14px_rgba(23,75,58,0.10)] backdrop-blur-sm sm:top-3 sm:flex-row sm:flex-wrap sm:justify-center sm:gap-1.5 sm:p-1.5">
+          {/* ROW 1: Navigation and recitation */}
+          <div className="pointer-events-none flex w-full items-center justify-center gap-1 sm:w-auto">
             <button
               type="button"
-              onClick={resumeBookmark}
-              className="pointer-events-auto flex h-9 items-center justify-center rounded-xl bg-[#174b3a] px-3 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#103b2d]"
+              onClick={onBack}
+              aria-label="Back to Library"
+              title="Back to Library"
+              className="pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] shadow-sm sm:hidden"
             >
-              Resume
+              <ArrowLeft size={15} />
             </button>
-          )}
 
-          {/* Quran controls */}
-          <button
-            type="button"
-            onClick={() => setControlsOpen((open) => !open)}
-            aria-label={
-              controlsOpen ? "Hide Quran controls" : "Show Quran controls"
-            }
-            aria-pressed={controlsOpen}
-            title={controlsOpen ? "Hide Quran controls" : "Show Quran controls"}
-            className={`pointer-events-auto group relative flex h-9 w-9 items-center justify-center rounded-xl border border-transparent transition-colors ${
-              controlsOpen
-                ? "bg-[#174b3a] text-white"
-                : "bg-transparent text-[#174b3a] hover:bg-[#f3eee3]"
-            }`}
-          >
-            <PanelTop size={18} />
+            <select
+              aria-label="Choose Quran reciter"
+              title="Choose reciter"
+              value={selectedReciter}
+              onChange={(event) => {
+                stopRecitation();
+                setSelectedReciter(event.target.value);
+                setRecitationIndex(0);
+              }}
+              className="pointer-events-auto h-7 w-[76px] shrink-0 rounded-lg border border-[#ded1b5] bg-white px-1 text-[9px] text-[#5f5038] sm:h-9 sm:w-auto sm:max-w-[135px] sm:px-2 sm:text-xs"
+            >
+              {reciters.map((reciter) => (
+                <option key={reciter.id} value={reciter.id}>
+                  {reciter.name}
+                </option>
+              ))}
+            </select>
 
-            <span className="pointer-events-none absolute left-1/2 top-full z-[10001] mt-2 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#174b3a] px-2.5 py-1.5 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-              {controlsOpen ? "Hide Quran controls" : "Show Quran controls"}
+            <button
+              type="button"
+              disabled={page === 1 && recitationIndex === 0}
+              onClick={() => goToRecitationVerse(-1)}
+              aria-label="Previous recitation verse"
+              title="Previous verse"
+              className="pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] disabled:opacity-35 sm:h-9 sm:w-9"
+            >
+              <ChevronLeft size={15} />
+            </button>
+
+            <button
+              type="button"
+              disabled={!recitationVerses.length || recitationLoading}
+              onClick={() =>
+                recitationPlaying
+                  ? (audioRef.current?.pause(), setRecitationPlaying(false))
+                  : playRecitation(recitationIndex)
+              }
+              aria-label={
+                recitationLoading
+                  ? "Loading recitation"
+                  : recitationPlaying
+                    ? "Pause recitation"
+                    : "Play recitation"
+              }
+              title={
+                recitationLoading
+                  ? "Loading"
+                  : recitationPlaying
+                    ? "Pause recitation"
+                    : "Play recitation"
+              }
+              className="pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#b99a58] bg-[#174b3a] text-[#fff4d7] shadow-sm hover:bg-[#103b2d] disabled:opacity-40 sm:h-9 sm:w-9"
+            >
+              {recitationLoading ? (
+                <LoaderCircle size={14} className="animate-spin" />
+              ) : recitationPlaying ? (
+                <Pause size={14} />
+              ) : (
+                <Play size={14} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                page === TOTAL_PAGES &&
+                recitationIndex >= recitationVerses.length - 1
+              }
+              onClick={() => goToRecitationVerse(1)}
+              aria-label="Next recitation verse"
+              title="Next verse"
+              className="pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-white text-[#174b3a] disabled:opacity-35 sm:h-9 sm:w-9"
+            >
+              <ChevronRight size={15} />
+            </button>
+
+            <button
+              type="button"
+              disabled={!recitationPlaying && !recitationLoading}
+              onClick={stopRecitation}
+              aria-label="Stop recitation"
+              title="Stop recitation"
+              className="pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#ded1b5] bg-green-900 text-[#6e6049] disabled:opacity-40 sm:h-9 sm:w-9"
+            >
+              <div className="h-2.5 w-2.5 border border-black bg-black" />
+            </button>
+
+            <span
+              className="pointer-events-none hidden max-w-[72px] truncate text-[10px] text-[#8b7955] sm:inline"
+              title="Recitation verse progress"
+            >
+              {recitationStarted
+                ? `${recitationIndex + 1}/${recitationVerses.length}`
+                : "Recite"}
             </span>
-          </button>
+          </div>
+
+          {/* ROW 2: Quran display and settings */}
+          <div className="pointer-events-none flex w-full items-center justify-center gap-1 sm:w-auto">
+            {/* Always-visible shortcut to the verse finder */}
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(true);
+                setSurahListOpen(false);
+                setVerseSearchMessage("");
+              }}
+              aria-label="Find a Quran verse"
+              title="Find by verse"
+              className="pointer-events-auto inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border border-[#d8c49a] bg-[#f8f0df] px-2 text-[9px] font-semibold text-[#174b3a] transition hover:bg-[#efe3c9] sm:h-9 sm:px-2.5 sm:text-xs"
+            >
+              <Search size={13} />
+              <span>Find</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setControlsOpen(true);
+                setSurahListOpen(true);
+              }}
+              className="pointer-events-auto h-7 w-[58px] shrink-0 truncate rounded-lg border border-[#ded1b5] bg-white px-1 text-[9px] text-[#174b3a] sm:h-9 sm:w-auto sm:max-w-[100px] sm:px-2 sm:text-xs"
+              title="Choose Surah"
+            >
+              {active?.english || `Surah ${sura}`}
+            </button>
+
+            <select
+              aria-label="Translation language"
+              className="pointer-events-auto h-7 w-[66px] shrink-0 rounded-lg border border-[#ded1b5] bg-white px-1 text-[9px] sm:h-9 sm:w-auto sm:max-w-[110px] sm:px-2 sm:text-xs"
+              value={translationLanguage}
+              onChange={(e) => {
+                const value = e.target.value;
+                setTranslationLanguage(value);
+                setShowDari(value !== "");
+              }}
+            >
+              <option value="">Quran only</option>
+              {TRANSLATION_OPTIONS.map((language) => (
+                <option key={language.id} value={language.id}>
+                  {language.label}
+                </option>
+              ))}
+            </select>
+
+            {/* Quran font size */}
+            <div className="pointer-events-auto flex h-7 shrink-0 items-center gap-0 rounded-lg border border-[#ded1b5] bg-white px-0 sm:h-8 sm:gap-1">
+              <button
+                type="button"
+                onClick={() => setFontSize((size) => Math.max(16, size - 2))}
+                disabled={fontSize <= 16}
+                aria-label="Decrease Quran font size"
+                title="Decrease font size"
+                className="flex h-6 w-5 items-center justify-center rounded-md text-[#174b3a] hover:bg-[#f5eedf] disabled:opacity-30 sm:w-6"
+              >
+                <Minus size={12} />
+              </button>
+
+              <span className="min-w-5 text-center text-[10px] font-semibold tabular-nums text-[#174b3a] sm:min-w-6 sm:text-[11px]">
+                {fontSize}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setFontSize((size) => Math.min(48, size + 2))}
+                disabled={fontSize >= 48}
+                aria-label="Increase Quran font size"
+                title="Increase font size"
+                className="flex h-6 w-5 items-center justify-center rounded-md text-[#174b3a] hover:bg-[#f5eedf] disabled:opacity-30 sm:w-7"
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+
+            {/* Bookmark */}
+            <button
+              type="button"
+              onClick={saveBookmark}
+              aria-label="Bookmark this Quran page"
+              aria-pressed={bookmarkActive}
+              title={
+                bookmarkActive
+                  ? "Bookmarked — click to remove"
+                  : "Save bookmark"
+              }
+              className="pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent bg-transparent transition-colors hover:bg-[#f3eee3] sm:h-9 sm:w-9"
+            >
+              {bookmarkActive ? (
+                <BookmarkCheck size={20} className="text-[#c7a45b]" />
+              ) : (
+                <Bookmark size={20} className="text-[#174b3a]" />
+              )}
+            </button>
+
+            {/* Resume bookmark */}
+            {bookmark && (
+              <button
+                type="button"
+                onClick={resumeBookmark}
+                className="pointer-events-auto flex h-7 shrink-0 items-center justify-center rounded-lg bg-[#174b3a] px-2 text-[9px] font-semibold text-white shadow-sm transition-colors hover:bg-[#103b2d] sm:h-8 sm:px-3 sm:text-xs"
+              >
+                Resume
+              </button>
+            )}
+
+            {/* Settings */}
+            <button
+              type="button"
+              onClick={() => setControlsOpen((open) => !open)}
+              aria-label={
+                controlsOpen ? "Hide Quran controls" : "Show Quran controls"
+              }
+              aria-pressed={controlsOpen}
+              title={
+                controlsOpen ? "Hide Quran controls" : "Show Quran controls"
+              }
+              className={`pointer-events-auto group relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent transition-colors sm:h-9 sm:w-9 ${
+                controlsOpen
+                  ? "bg-[#174b3a] text-white"
+                  : "bg-transparent text-[#174b3a] hover:bg-[#f3eee3]"
+              }`}
+            >
+              <Settings size={20} />
+
+              <span className="pointer-events-none absolute left-1/2 top-full z-[10001] mt-2 hidden -translate-x-1/2 whitespace-nowrap rounded-md bg-[#174b3a] px-2.5 py-1.5 text-[11px] font-medium text-white shadow-lg sm:group-hover:block sm:group-focus-visible:block">
+                {controlsOpen ? "Hide Quran controls" : "Show Quran controls"}
+              </span>
+            </button>
+          </div>
         </div>
+        {/* End of Tool bar */}
       </div>
     </main>
   );

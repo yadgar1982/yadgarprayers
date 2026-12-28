@@ -1,6 +1,16 @@
 
+
+
+
 @import "tailwindcss";
 
+
+@import url('https://fonts.googleapis.com/css2?family=Amiri+Quran&display=swap');
+
+.font-quran {
+  font-family: 'Amiri Quran', serif;
+  font-weight: 400;
+}
 /* =================================
    GLOBAL ADHAN - DYNAMIC SKY BANNER
 ================================= */
