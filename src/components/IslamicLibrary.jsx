@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
+import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+GlobalWorkerOptions.workerSrc = pdfWorker;
 import { createPortal } from "react-dom";
 import QuranReader from "./QuranReader";
 import {
@@ -18,8 +22,244 @@ import {
   BellRing,
   X,
   Download,
-  ExternalLink,
 } from "lucide-react";
+
+
+function PdfJsViewer({ src, title }) {
+  const containerRef = useRef(null);
+  const canvasRef = useRef(null);
+  const pdfRef = useRef(null);
+  const renderTaskRef = useRef(null);
+  const [pdf, setPdf] = useState(null);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [zoom, setZoom] = useState(1);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [rendering, setRendering] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    let loadingTask;
+
+    setLoading(true);
+    setError("");
+    setPdf(null);
+    setPageNumber(1);
+
+    loadingTask = getDocument({
+      url: src,
+      withCredentials: false,
+      disableRange: false,
+      disableStream: false,
+      rangeChunkSize: 1024 * 1024,
+    });
+
+    loadingTask.promise
+      .then((document) => {
+        if (cancelled) {
+          document.destroy();
+          return;
+        }
+        pdfRef.current = document;
+        setPdf(document);
+        setLoading(false);
+      })
+      .catch((loadError) => {
+        if (cancelled) return;
+        console.error("PDF loading error:", loadError);
+        setError(
+          "The PDF could not be loaded. Check that the backend is running, the PDF route is available, and the Google Drive file is public."
+        );
+        setLoading(false);
+      });
+
+   return () => {
+  cancelled = true;
+
+  if (renderTaskRef.current) {
+    renderTaskRef.current.cancel();
+    renderTaskRef.current = null;
+  }
+
+  pdfRef.current = null;
+
+  if (loadingTask) {
+    loadingTask.destroy().catch(() => {});
+  }
+};
+  }, [src]);
+
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return undefined;
+
+    const updateWidth = () => setContainerWidth(element.clientWidth);
+    updateWidth();
+
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!pdf || !canvasRef.current || !containerWidth) return undefined;
+
+    let cancelled = false;
+
+    const renderPage = async () => {
+      try {
+        if (renderTaskRef.current) {
+          renderTaskRef.current.cancel();
+          renderTaskRef.current = null;
+        }
+
+        setRendering(true);
+        const page = await pdf.getPage(pageNumber);
+        if (cancelled) return;
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        const fitScale = Math.max(0.1, (containerWidth - 24) / baseViewport.width);
+        const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+        const viewport = page.getViewport({
+          scale: fitScale * zoom * pixelRatio,
+        });
+
+        const canvas = canvasRef.current;
+        const context = canvas.getContext("2d", { alpha: false });
+
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        canvas.style.width = `${viewport.width / pixelRatio}px`;
+        canvas.style.height = `${viewport.height / pixelRatio}px`;
+
+        const task = page.render({
+          canvasContext: context,
+          viewport,
+          background: "#ffffff",
+        });
+        renderTaskRef.current = task;
+        await task.promise;
+
+        if (!cancelled) setRendering(false);
+      } catch (renderError) {
+        if (renderError?.name !== "RenderingCancelledException" && !cancelled) {
+          console.error("PDF page render error:", renderError);
+          setError("This PDF page could not be displayed.");
+          setRendering(false);
+        }
+      }
+    };
+
+    renderPage();
+
+    return () => {
+      cancelled = true;
+      if (renderTaskRef.current) {
+        renderTaskRef.current.cancel();
+        renderTaskRef.current = null;
+      }
+    };
+  }, [pdf, pageNumber, zoom, containerWidth]);
+
+  const changePage = (nextPage) => {
+    if (!pdf) return;
+    setPageNumber(Math.min(pdf.numPages, Math.max(1, nextPage)));
+    if (containerRef.current) containerRef.current.scrollTop = 0;
+  };
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#e9e5dc]">
+      <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-b border-[#d8c49a] bg-white px-2 py-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => changePage(pageNumber - 1)}
+            disabled={!pdf || pageNumber <= 1}
+            aria-label="Previous page"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#ded0ad] text-[#244d72] disabled:opacity-40"
+          >
+            <ChevronRight className="rotate-180" size={17} />
+          </button>
+          <span className="min-w-[76px] text-center text-xs font-semibold tabular-nums text-[#355674]">
+            {pdf ? `${pageNumber} / ${pdf.numPages}` : "— / —"}
+          </span>
+          <button
+            type="button"
+            onClick={() => changePage(pageNumber + 1)}
+            disabled={!pdf || pageNumber >= (pdf?.numPages || 1)}
+            aria-label="Next page"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#ded0ad] text-[#244d72] disabled:opacity-40"
+          >
+            <ChevronRight size={17} />
+          </button>
+        </div>
+
+        <div className="mx-1 h-6 w-px bg-[#e5d8bb]" />
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setZoom((value) => Math.max(0.7, +(value - 0.1).toFixed(1)))}
+            disabled={zoom <= 0.7}
+            aria-label="Zoom out"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#ded0ad] text-[#244d72] disabled:opacity-40"
+          >
+            <span className="text-lg leading-none">−</span>
+          </button>
+          <span className="w-12 text-center text-xs font-semibold tabular-nums text-[#355674]">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((value) => Math.min(2.5, +(value + 0.1).toFixed(1)))}
+            disabled={zoom >= 2.5}
+            aria-label="Zoom in"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#ded0ad] text-[#244d72] disabled:opacity-40"
+          >
+            <span className="text-lg leading-none">+</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            className="ml-1 h-9 rounded-lg border border-[#ded0ad] px-3 text-[11px] font-semibold text-[#244d72]"
+          >
+            Fit width
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={containerRef}
+        className="relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-2 py-3 sm:px-4 sm:py-5"
+        style={{ WebkitOverflowScrolling: "touch", touchAction: "pan-x pan-y pinch-zoom" }}
+      >
+        {(loading || rendering) && !error && (
+          <div className="pointer-events-none absolute left-1/2 top-4 z-10 -translate-x-1/2 rounded-full border border-[#d8c49a] bg-white/95 px-3 py-1.5 text-xs font-medium text-[#355674] shadow-sm">
+            {loading ? "Loading PDF…" : "Rendering page…"}
+          </div>
+        )}
+
+        {error ? (
+          <div className="mx-auto flex min-h-full max-w-md flex-col items-center justify-center px-5 text-center">
+            <FileText size={34} className="mb-3 text-[#a18145]" />
+            <p className="font-semibold text-[#183b5b]">Unable to open this PDF</p>
+            <p className="mt-2 text-xs leading-5 text-[#756d5d]">{error}</p>
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full justify-center">
+            <canvas
+              ref={canvasRef}
+              aria-label={`${title}, page ${pageNumber}`}
+              className="block h-auto max-w-none bg-white shadow-[0_3px_18px_rgba(30,35,40,0.2)]"
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 
 const books = [
   {
@@ -47,6 +287,7 @@ const books = [
   // Google Drive PDF: تفسیر سه جزء آخر قرآن کریم
   pdfUrl: "https://drive.google.com/file/d/1i_IrmRy3Rnz1cawixqRKEBq3ezgCfZmY/view?usp=drive_link",
 },
+
   {
     id: "riyad-as-salihin",
     title: "Riyad as-Salihin",
@@ -237,55 +478,24 @@ export default function IslamicLibrary() {
       return;
     }
 
-    // Google Drive's embedded preview often renders at a tiny fixed zoom on
-    // phones. Open its full-page viewer on mobile instead of embedding it.
-    const fileId = getGoogleDriveFileId(book.pdfUrl);
-    const isMobile =
-      typeof window !== "undefined" &&
-      window.matchMedia("(max-width: 639px), (pointer: coarse)").matches;
-
-    if (isMobile && fileId) {
-      const mobileViewerUrl = `https://drive.google.com/file/d/${fileId}/view`;
-      const newTab = window.open(mobileViewerUrl, "_blank");
-      if (newTab) {
-        newTab.opener = null;
-      } else {
-        // Fallback for browsers that block new tabs.
-        window.location.assign(mobileViewerUrl);
-      }
-      return;
-    }
-
+    // Always keep PDF reading inside the Islamic Library modal.
+    // Do not navigate visitors to Google Drive on mobile or desktop.
     setSelectedPdfBook(book);
   };
 
   const selectedDriveFileId = selectedPdfBook
     ? getGoogleDriveFileId(selectedPdfBook.pdfUrl)
     : "";
-  const selectedPdfPreviewUrl = selectedDriveFileId
-    ? `https://drive.google.com/file/d/${selectedDriveFileId}/preview`
-    : "";
+
+  // All library PDFs, including the Three-Juz Tafsir, use the shared PDF.js reader.
+  const pdfApiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+ const selectedPdfSourceUrl = selectedDriveFileId
+  ? `${pdfApiBase}/api/library/pdf/${selectedDriveFileId}`
+  : "";
+
   const selectedPdfDownloadUrl = selectedDriveFileId
-    ? `https://drive.google.com/uc?export=download&id=${selectedDriveFileId}`
+    ? selectedPdfSourceUrl
     : "";
-
-  // Keep the page behind the desktop PDF dialog from scrolling, and support Escape.
-  useEffect(() => {
-    if (!selectedPdfBook) return undefined;
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    const handleKeyDown = (event) => {
-      if (event.key === "Escape") setSelectedPdfBook(null);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [selectedPdfBook]);
 
   const filteredBooks = books.filter((book) => {
     const matchesCategory =
@@ -696,7 +906,7 @@ export default function IslamicLibrary() {
           {selectedPdfBook &&
             createPortal(
               <div
-                className="fixed inset-0 z-[9999] flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-[#071827]/90 p-0 backdrop-blur-sm sm:p-5"
+                className="fixed inset-0 z-[9999] flex h-[100dvh] w-full items-center justify-center overflow-hidden overscroll-none bg-[#071827]/90 p-0 backdrop-blur-sm sm:p-5"
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="library-pdf-title"
@@ -704,8 +914,7 @@ export default function IslamicLibrary() {
                   if (event.target === event.currentTarget) setSelectedPdfBook(null);
                 }}
               >
-                <div className="flex h-[100dvh] max-h-[100dvh] w-screen max-w-none min-w-0 flex-col overflow-hidden border-0 border-[#d8c49a] bg-[#fbf8f0] shadow-2xl sm:h-[min(92dvh,900px)] sm:max-h-[92dvh] sm:w-full sm:max-w-6xl sm:rounded-2xl sm:border">
-                  <div className="flex min-h-[58px] shrink-0 items-center justify-between gap-2 border-b border-[#e5d8bb] bg-white px-3 pb-2 pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-5 sm:py-3">
+<div className="flex h-[100dvh] max-h-[100dvh] w-full max-w-none min-w-0 flex-col overflow-hidden border-0 border-[#d8c49a] bg-[#fbf8f0] shadow-2xl sm:h-[calc(100dvh-40px)] sm:max-h-[calc(100dvh-40px)] sm:w-full sm:max-w-6xl sm:rounded-2xl sm:border">                  <div className="flex min-h-[58px] shrink-0 items-center justify-between gap-2 border-b border-[#e5d8bb] bg-white px-3 pb-2 pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-5 sm:py-3">
                     <div className="min-w-0 flex-1">
                       <h3 id="library-pdf-title" className="truncate font-serif text-sm font-bold text-[#183b5b] sm:text-lg">
                         {selectedPdfBook.title}
@@ -713,24 +922,10 @@ export default function IslamicLibrary() {
                       <p className="mt-0.5 text-[10px] text-[#8b7955] sm:text-xs">{selectedPdfBook.language}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-                      {selectedDriveFileId && (
-                        <a
-                          href={`https://drive.google.com/file/d/${selectedDriveFileId}/view`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex h-9 items-center justify-center gap-1 rounded-lg border border-[#d9cba9] bg-[#f8f3e8] px-2.5 text-xs font-semibold text-[#244d72] hover:bg-[#efe4ca] sm:px-3"
-                          aria-label="Open PDF in a new tab"
-                          title="Open PDF in a new tab"
-                        >
-                          <ExternalLink size={14} />
-                          <span className="hidden sm:inline">Open separately</span>
-                        </a>
-                      )}
                       {selectedPdfDownloadUrl && (
                         <a
                           href={selectedPdfDownloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                          download={`${selectedPdfBook.id}.pdf`}
                           className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#d9cba9] bg-[#f8f3e8] px-2.5 text-xs font-semibold text-[#244d72] hover:bg-[#efe4ca] sm:px-3"
                         >
                           <Download size={14} />
@@ -748,35 +943,19 @@ export default function IslamicLibrary() {
                     </div>
                   </div>
 
-                  {selectedPdfPreviewUrl ? (
-                    <div className="relative min-h-0 flex-1 overflow-hidden bg-[#202124]">
-                      <iframe
-                        title={selectedPdfBook.title}
-                        src={selectedPdfPreviewUrl}
-                        className="absolute inset-0 h-full min-h-0 w-full border-0 bg-[#202124]"
-                        allow="autoplay; fullscreen"
-                        allowFullScreen
-                        referrerPolicy="no-referrer-when-downgrade"
-                      />
-                    </div>
-                  ) : (
-                    <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-                      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#f1ead9] text-[#a18145]">
-                        <FileText size={27} />
-                      </div>
-                      <h4 className="font-serif text-lg font-bold text-[#183b5b]">Google Drive file not connected yet</h4>
-                      <p className="mt-2 max-w-md text-sm leading-6 text-[#756d5d]">
-                        Add the Google Drive sharing URL to this book's <code>pdfUrl</code> field in the books array. Set the file's General access to Anyone with the link — Viewer.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedPdfBook(null)}
-                        className="mt-5 rounded-lg bg-[#174b3a] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#103b2d]"
-                      >
-                        Close
-                      </button>
-                    </div>
-                  )}
+                 {selectedPdfSourceUrl ? (
+  <PdfJsViewer
+    key={selectedPdfSourceUrl}
+    src={selectedPdfSourceUrl}
+    title={selectedPdfBook.title}
+  />
+) : (
+  <div className="flex flex-1 items-center justify-center px-6 text-center">
+    <p className="text-sm text-[#756d5d]">
+      PDF file is unavailable.
+    </p>
+  </div>
+)}
                 </div>
               </div>,
               document.body,

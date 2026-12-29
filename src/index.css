@@ -1,11 +1,7 @@
 
 
-
-
-@import "tailwindcss";
-
-
 @import url('https://fonts.googleapis.com/css2?family=Amiri+Quran&display=swap');
+@import "tailwindcss";
 
 .font-quran {
   font-family: 'Amiri Quran', serif;
