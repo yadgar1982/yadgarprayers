@@ -840,12 +840,12 @@ export default function QuranReader({ onBack }) {
 
           {/* Reserve real layout space for the floating toolbar so the Quran page
               never starts underneath it on mobile or desktop. */}
-         <div aria-hidden="true" className={`shrink-0 ${  controlsOpen ? "h-0" : "h-[84px] sm:h-[54px]"}`}/>
+         <div aria-hidden="true" className={`shrink-0 ${  controlsOpen ? "h-0" : " h-[84px]  sm:h-[90px]"}`}/>
 
           <div
             className="quran-scroll-area min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pb-[calc(env(safe-area-inset-bottom)+8px)]"
           >
-            <div className="mx-auto w-full min-w-0 max-w-3xl md:pt-5">
+            <div className="mx-auto w-full min-w-0 max-w-3xl pt-0 sm:pt-5 md:pt- lg:pt-5">
               {loading && (
                 <div className="flex min-h-48 flex-col items-center justify-center gap-3  text-[#8b7955]">
                   <LoaderCircle

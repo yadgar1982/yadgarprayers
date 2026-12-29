@@ -1,5 +1,7 @@
 import { useEffect, useState, useRef } from "react";
-
+import logo from "/assets/logo.png";
+import mosque from "/assets/mosque.png";
+import QuranReader from "./components/QuranReader";
 import {
   Settings,
   Trash2,
@@ -21,7 +23,6 @@ import QiblaCompass from "./components/QiblaCompass";
 import RamadanCalendar from "./components/RamadanCalender";
 import PreAdhanScreen from "./components/PreAdhanScreen";
 import Duas from "./components/Duas";
-import IslamicLibrary from "./components/IslamicLibrary";
 
 const APIURL = import.meta.env.VITE_API_URL;
 
@@ -233,9 +234,9 @@ const App = () => {
   // Prevent background scrolling while a modal is open
   useEffect(() => {
     const shouldLockBody =
-      showRamadanCalendar ||
-      activeSection === "duas" ||
-      activeSection === "books";
+  showRamadanCalendar ||
+  activeSection === "duas" ||
+  activeSection === "quran";
 
     if (shouldLockBody) {
       document.documentElement.style.overflow = "hidden";
@@ -1736,11 +1737,17 @@ const App = () => {
         {/* UNIFIED BLUE ARCH BRAND & GREETING */}
         <div
           className={`sky-banner sky-${skyPhase} relative isolate overflow-hidden max-w-6xl px-5 `}
-          style={{
-            background:
-              "radial-gradient(ellipse at 50% 0%, rgba(80,133,205,.42), transparent 48%), linear-gradient(135deg, #091a38 0%, #163d75 52%, #0a1b39 100%)",
-            minHeight: "286px",
-          }}
+style={{
+  backgroundImage: `
+    radial-gradient(ellipse at 50% 0%, rgba(80,133,205,.30), transparent 48%),
+    linear-gradient(135deg, rgba(9,26,56,.55) 0%, rgba(22,61,117,.45) 52%, rgba(10,27,57,.60) 100%),
+    url(${mosque})
+  `,
+  backgroundSize: "auto, auto, cover",
+  backgroundPosition: "center, center, center bottom",
+  backgroundRepeat: "no-repeat",
+  minHeight: "286px",
+}}
         >
           {/* Decorative Islamic arch frame */}
           <div
@@ -1787,9 +1794,11 @@ const App = () => {
           {/* Greeting content */}
 
           <div className=" relative z-10 flex min-h-[220px] w-full  flex-col items-center justify-center px-3 py-8 text-center sm:min-h-[260px] sm:px-5 sm:py-10 md:min-h-[286px] md:px-8 md:py-12">
-            <p className="mb-2 text-[10px] font-semibold tracking-[0.25em] text-[#e8c879] sm:mb-3 sm:text-sm sm:tracking-[0.35em] md:text-lg md:tracking-[0.4em]">
-              ۞ Y A D G A R ۞
-            </p>
+            <img
+                  src={logo}
+                  alt="Yadgar Logo"
+                  className="mx-auto mb-2 h-10 w-auto object-contain sm:mb-3 sm:h-16 md:h-22"
+                />
 
             <h1 className="mb-4 max-w-full font-serif text-lg font-bold uppercase leading-tight tracking-[0.08em] text-[#f4dfa9] sm:mb-5 sm:text-2xl sm:tracking-[0.10em] md:mb-6 md:text-4xl">
               ISLAMIC APP
@@ -1914,6 +1923,31 @@ const App = () => {
           </span>
         </button>
 
+{/* Quran */}
+<button
+  type="button"
+  aria-label="Quran"
+  onTouchStart={() => {
+    setActiveTooltip("Quran");
+    clearTimeout(tooltipTimerRef.current);
+    tooltipTimerRef.current = setTimeout(() => setActiveTooltip(""), 1800);
+  }}
+  onClick={() => {
+    setShowRamadanCalendar(false);
+    setActiveSection("quran");
+  }}
+  className="group relative z-10 flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-full border border-[#d9bd79]/70 bg-gradient-to-br from-[#527db5] via-[#173e73] to-[#071a38] px-1 text-[#fff4d7] shadow-[inset_2px_2px_5px_rgba(255,255,255,0.4),inset_-3px_-4px_8px_rgba(0,0,0,0.55),0_3px_8px_rgba(0,0,0,0.4)] transition-all duration-300 hover:-translate-y-1 hover:border-[#ffe6a5] hover:shadow-[0_0_15px_rgba(232,200,121,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e8c879] active:scale-95 sm:h-11 sm:flex-none sm:px-6"
+>
+  <BookMarked
+    size={17}
+    strokeWidth={1.8}
+    className="relative z-10 shrink-0 text-[#ffe39b]"
+  />
+  <span className="relative z-10 hidden whitespace-nowrap font-serif text-sm font-semibold sm:inline">
+    Quran
+  </span>
+</button>
+
         {/* Duas */}
         <button
           type="button"
@@ -1944,38 +1978,6 @@ const App = () => {
             <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-[#d9bd79] bg-[#102b57]" />
           </span>
         </button>
-
-        {/* Books */}
-        <button
-          type="button"
-          aria-label="Books"
-          onTouchStart={() => {
-            setActiveTooltip("Books");
-            clearTimeout(tooltipTimerRef.current);
-            tooltipTimerRef.current = setTimeout(() => setActiveTooltip(""), 1800);
-          }}
-          onClick={() => {
-            setShowRamadanCalendar(false);
-            setActiveSection("books");
-          }}
-          className="group relative z-10 flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-full border border-[#d9bd79]/70 bg-gradient-to-br from-[#527db5] via-[#173e73] to-[#071a38] px-1 text-[#fff4d7] shadow-[inset_2px_2px_5px_rgba(255,255,255,0.4),inset_-3px_-4px_8px_rgba(0,0,0,0.55),0_3px_8px_rgba(0,0,0,0.4)] transition-all duration-300 hover:-translate-y-1 hover:border-[#ffe6a5] hover:shadow-[0_0_15px_rgba(232,166,107,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e8c879] active:scale-95 sm:h-11 sm:flex-none sm:px-6"
-        >
-          <span className="pointer-events-none absolute left-[18%] top-0.5 h-2 w-8 rounded-full bg-white/30 blur-md" />
-          <span className="pointer-events-none absolute inset-[1px] rounded-full border border-white/15" />
-          <BookMarked size={17} strokeWidth={1.8} className="relative z-10 shrink-0 text-[#ffc18c] transition-transform group-hover:scale-110" />
-          <span className="relative z-10 hidden whitespace-nowrap font-serif text-sm font-semibold sm:inline">Books</span>
-          <span
-            className={[
-              "pointer-events-none absolute bottom-full left-1/2 z-[100] mb-3 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#d9bd79] bg-gradient-to-br from-[#173e73] to-[#071a38] px-3 py-1.5 text-xs font-serif font-semibold text-[#fff4d7] shadow-[0_0_14px_rgba(232,166,107,0.45)] transition-all duration-200",
-              activeTooltip === "Books" ? "translate-y-0 scale-100 opacity-100" : "translate-y-1 scale-95 opacity-0",
-              "sm:group-hover:translate-y-0 sm:group-hover:scale-100 sm:group-hover:opacity-100",
-            ].join(" ")}
-          >
-            Books
-            <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-b border-r border-[#d9bd79] bg-[#102b57]" />
-          </span>
-        </button>
-
         {/* Settings */}
         <button
           type="button"
@@ -3545,7 +3547,12 @@ const App = () => {
           </>
         )}
       </main>
-
+{/* QURAN */}
+{activeSection === "quran" && (
+  <QuranReader
+    onBack={() => setActiveSection("")}
+  />
+)}
       {/* DUAS MODAL */}
       {activeSection === "duas" && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 p-4 backdrop-blur-sm">
@@ -3561,23 +3568,6 @@ const App = () => {
           </div>
         </div>
       )}
-
-      {/* ISLAMIC LIBRARY MODAL */}
-      {activeSection === "books" && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 p-4 backdrop-blur-sm">
-          <div className="relative mx-auto my-6 w-full max-w-5xl">
-            <button
-              onClick={() => setActiveSection("")}
-              className="absolute right-3 top-3 z-50 flex h-9 w-9 items-center justify-center rounded-full border border-[#c5a45e] bg-[#173d72] text-xl text-[#fff4d7] shadow-lg hover:bg-[#245ca3]"
-              aria-label="Close Islamic Library"
-            >
-              ×
-            </button>
-            <IslamicLibrary />
-          </div>
-        </div>
-      )}
-
       {/* Footer */}
       <footer className="mt- border-t border-slate-200 bg-white px-6 py-6 text-center text-sm text-slate-500">
         <p>For further connections, visit us at</p>
