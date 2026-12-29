@@ -367,3 +367,12 @@ body,
   }
 }
 
+select {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+select::-webkit-scrollbar {
+  display: none;
+  width: 0;
+}
