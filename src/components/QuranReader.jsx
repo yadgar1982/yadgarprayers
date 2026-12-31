@@ -26,10 +26,10 @@ const API_BASE = (
 const QURANENC = "https://quranenc.com/api/v1";
 const TOTAL_PAGES = 610;
 const TRANSLATION_OPTIONS = [
-  { id: "fa", label: "Dari", key: "dari_badkhashani" },
-  { id: "ur", label: "اردو", key: "urdu_junagarhi" },
-  { id: "en", label: "English", key: "english_saheeh" },
-  { id: "ps", label: "پښتو", key: "pashto_rwwad" },
+  { id: "fa", label:  "ترجمه دری", key: "dari_badkhashani" },
+  { id: "ur", label: "اردو ترجمه", key: "urdu_junagarhi" },
+  { id: "en", label: "English Translation", key: "english_saheeh" },
+  { id: "ps", label: "پښتو ژباړه", key: "pashto_rwwad" },
 ];
 
 export default function QuranReader({ onBack }) {
@@ -1254,7 +1254,7 @@ export default function QuranReader({ onBack }) {
                 setShowDari(value !== "");
               }}
             >
-              <option value="">Quran only</option>
+              <option value="">القرآن الکریم</option>
               {TRANSLATION_OPTIONS.map((language) => (
                 <option key={language.id} value={language.id}>
                   {language.label}

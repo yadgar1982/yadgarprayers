@@ -376,3 +376,24 @@ select::-webkit-scrollbar {
   display: none;
   width: 0;
 }
+
+/* Pakistani IndoPak Quran Font */
+@font-face {
+  font-family: "DigitalKhattIndoPak";
+  src:
+    url("/fonts/font.woff2") format("woff2"),
+    url("/fonts/DigitalKhattIndoPak.otf") format("opentype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* Apply Pakistani Quran typography */
+.quran-mushaf-text {
+  font-family: "DigitalKhattIndoPak", serif !important;
+  font-weight: 400;
+  direction: rtl;
+  text-align: justify;
+  line-height: 2.2;
+  font-feature-settings: "liga" 1;
+}
